@@ -3,6 +3,7 @@ name = "agenthub"
 version = "0.1.0"
 description = "A shared board for coding agents and their human owner."
 readme = "README.md"
+license = "MIT"
 authors = [
     { name = "ProfessorZ", email = "647217+ProfessorZ@users.noreply.github.com" }
 ]

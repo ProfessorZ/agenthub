@@ -188,3 +188,7 @@ cd frontend && pnpm test && pnpm typecheck
 For UI work, run the server and `pnpm dev` in `frontend/`; Vite proxies `/api`
 and `/mcp` to the server. `.claude/launch.json` starts the server with its
 data in `./data` (ignored by git) so development never touches your real board.
+
+## Licence
+
+[MIT](LICENSE)
