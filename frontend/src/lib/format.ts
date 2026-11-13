@@ -78,6 +78,16 @@ export const sortIntoLanes = (tasks: readonly Task[]): Lanes => {
   };
 };
 
+/**
+ * Whether a link supplied by an agent is safe to render as a clickable link.
+ *
+ * Only plain web links qualify; a `javascript:` or `data:` URL would run in
+ * the owner's session. The server rejects those too, so this is a second line
+ * of defence for rows written before that check existed.
+ */
+export const isWebUrl = (value: string | null): value is string =>
+  value !== null && /^https?:\/\/\S+$/i.test(value);
+
 export const STATUS_LABEL: Record<Task["status"], string> = {
   queued: "Queued",
   in_progress: "In progress",

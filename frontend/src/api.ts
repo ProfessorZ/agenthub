@@ -36,6 +36,8 @@ export interface Task {
   priority: Priority;
   created_by: string;
   assignee: string | null;
+  /** Set when the reservation lapses on its own; null for a permanent one. */
+  reserved_until: string | null;
   claimed_by: string | null;
   lease_expires_at: string | null;
   handoff: string | null;
@@ -68,7 +70,7 @@ export interface Question {
   kind: QuestionKind;
   body: string;
   blocking: boolean;
-  status: "open" | "answered";
+  status: "open" | "answered" | "withdrawn";
   answer: string | null;
   answered_by: string | null;
   created_at: string;
@@ -136,11 +138,25 @@ export class ApiError extends Error {
   }
 }
 
-const query = (params: Record<string, string | number | null | undefined>): string => {
-  const entries = Object.entries(params).filter(([, value]) => value !== null && value !== undefined);
-  if (entries.length === 0) return "";
-  return `?${new URLSearchParams(entries.map(([key, value]) => [key, String(value)]))}`;
+type QueryValue = string | number | boolean | readonly string[] | null | undefined;
+
+/** Build a query string; null and undefined are left out, arrays repeat the key. */
+const query = (params: Record<string, QueryValue>): string => {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === null || value === undefined) continue;
+    const values = typeof value === "object" ? value : [String(value)];
+    for (const item of values) search.append(key, item);
+  }
+  const text = search.toString();
+  return text === "" ? "" : `?${text}`;
 };
+
+const OPEN_STATUSES: readonly TaskStatus[] = ["queued", "in_progress", "blocked"];
+const FINISHED_STATUSES: readonly TaskStatus[] = ["done", "cancelled"];
+
+/** How many finished tasks the board loads; older ones stay in the database. */
+export const FINISHED_LIMIT = 50;
 
 const errorMessage = async (response: Response): Promise<string> => {
   try {
@@ -189,8 +205,20 @@ export const createApi = (token: string) => {
     archiveProject: (id: string) =>
       request<Project>(`/api/projects/${id}`, "PATCH", { status: "archived" }),
 
-    tasks: (projectId: string | null) =>
-      request<Task[]>(`/api/tasks${query({ project_id: projectId })}`),
+    // Open and finished work are fetched separately: finished tasks pile up
+    // forever, and one combined, capped list would eventually push open work
+    // off the board without any sign that something is missing.
+    openTasks: (projectId: string | null) =>
+      request<Task[]>(`/api/tasks${query({ project_id: projectId, status: OPEN_STATUSES })}`),
+    finishedTasks: (projectId: string | null) =>
+      request<Task[]>(
+        `/api/tasks${query({
+          project_id: projectId,
+          status: FINISHED_STATUSES,
+          recent: true,
+          limit: FINISHED_LIMIT,
+        })}`,
+      ),
     task: (id: number) => request<TaskDetail>(`/api/tasks/${id}`),
     createTask: (task: NewTask) => request<Task>("/api/tasks", "POST", task),
     updateTask: (id: number, edit: TaskEdit) => request<Task>(`/api/tasks/${id}`, "PATCH", edit),

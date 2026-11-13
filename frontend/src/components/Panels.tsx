@@ -122,7 +122,17 @@ const NoteItem = ({ note }: { note: Note }) => {
       <p className="prose">{note.body}</p>
       <p className="fine">
         {note.author}, {timeAgo(note.updated_at, now)}{" "}
-        <button type="button" className="link" onClick={() => setEditing(true)}>
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            // Start from what is on the board now: an agent may have changed
+            // the note since this row was first rendered.
+            setTitle(note.title);
+            setBody(note.body);
+            setEditing(true);
+          }}
+        >
           Edit
         </button>{" "}
         <button type="button" className="link" disabled={remove.pending} onClick={() => remove.run(undefined)}>
@@ -146,6 +156,7 @@ export const Notes = ({ projectId }: { projectId: string | null }) => {
     enabled: projectId !== null,
     refetchInterval: REFRESH_MS,
   });
+  const loadError = notes.error instanceof Error ? notes.error.message : null;
   const add = useAction(
     () => api.addNote({ project_id: projectId as string, title, body, kind }),
     () => {
@@ -159,6 +170,7 @@ export const Notes = ({ projectId }: { projectId: string | null }) => {
   }
   return (
     <div className="panel">
+      <ErrorText message={loadError} />
       {notes.data?.length === 0 && (
         <p className="empty">
           No notes yet. Record conventions and decisions here; agents read them when they start on the project.

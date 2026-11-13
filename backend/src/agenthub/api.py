@@ -43,10 +43,13 @@ def _conn(
 
     An error raised by the endpoint propagates through this generator, so a
     half-applied change is rolled back instead of being left on the board.
+    Reads run against one snapshot so a page built from several queries is
+    consistent.
     """
-    with db.connect(settings.db_path) as conn:
+    with db.connect(settings.db_path, settings.busy_timeout_ms) as conn:
         if request.method in _SAFE_METHODS:
-            yield conn
+            with db.snapshot(conn):
+                yield conn
             return
         with db.transaction(conn):
             yield conn
@@ -64,10 +67,16 @@ def _now() -> datetime:
     return db.utc_now()
 
 
-Conn = Annotated[sqlite3.Connection, Depends(_conn)]
+# "function" scope ends the dependency, and so commits, before the response is
+# sent. With the default scope the commit would land after the client already
+# has its answer: the board's immediate refetch could read the old state, and
+# a failed commit would be reported as a success.
+Conn = Annotated[sqlite3.Connection, Depends(_conn, scope="function")]
 Actor = Annotated[str, Depends(_actor)]
 Now = Annotated[datetime, Depends(_now)]
 Config = Annotated[Settings, Depends(_settings)]
+# A negative LIMIT means "no limit" to SQLite, so the lower bound matters too.
+Limit = Annotated[int, Query(ge=1, le=500)]
 
 router = APIRouter(prefix="/api")
 
@@ -241,9 +250,13 @@ def list_tasks(
     conn: Conn,
     project_id: str | None = None,
     status: Annotated[list[TaskStatus] | None, Query()] = None,
+    recent: bool = False,
+    limit: Limit = 500,
 ) -> list[Task]:
-    """List tasks in queue order, optionally filtered by project and status."""
-    return tasks.list_tasks(conn, project_id=project_id, statuses=status)
+    """List tasks in queue order, or most recently changed first with `recent`."""
+    return tasks.list_tasks(
+        conn, project_id=project_id, statuses=status, recent_first=recent, limit=limit
+    )
 
 
 @router.post("/tasks", status_code=201)
@@ -348,7 +361,7 @@ def answer_question(
 
 @router.get("/messages")
 def list_messages(
-    conn: Conn, project_id: str | None = None, task_id: int | None = None, limit: int = 100
+    conn: Conn, project_id: str | None = None, task_id: int | None = None, limit: Limit = 100
 ) -> list[Message]:
     """List recent messages of a project or task in chronological order."""
     return comms.list_messages(conn, project_id=project_id, task_id=task_id, limit=limit)
@@ -394,7 +407,7 @@ def list_agents(conn: Conn, now: Now) -> list[Agent]:
 
 @router.get("/events")
 def list_events(
-    conn: Conn, project_id: str | None = None, task_id: int | None = None, limit: int = 100
+    conn: Conn, project_id: str | None = None, task_id: int | None = None, limit: Limit = 100
 ) -> list[Event]:
     """Return the activity timeline, newest first."""
     return events.list_events(conn, project_id=project_id, task_id=task_id, limit=limit)

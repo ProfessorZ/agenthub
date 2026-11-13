@@ -129,9 +129,15 @@ const Sidebar = ({ projects, selected, onSelect, onNewProject, onSignOut }: Side
   </nav>
 );
 
-const ProjectHeader = ({ project, onNewTask }: { project: Project | null; onNewTask: () => void }) => {
+interface ProjectHeaderProps {
+  project: Project | null;
+  onNewTask: () => void;
+  onArchived: () => void;
+}
+
+const ProjectHeader = ({ project, onNewTask, onArchived }: ProjectHeaderProps) => {
   const api = useApi();
-  const archive = useAction((id: string) => api.archiveProject(id));
+  const archive = useAction((id: string) => api.archiveProject(id), onArchived);
   return (
     <header className="project-head">
       <div>
@@ -164,7 +170,13 @@ const ProjectHeader = ({ project, onNewTask }: { project: Project | null; onNewT
   );
 };
 
-const Shell = ({ onSignOut }: { onSignOut: () => void }) => {
+interface ShellProps {
+  onSignOut: () => void;
+  /** The server refused the stored token. */
+  onRejected: () => void;
+}
+
+const Shell = ({ onSignOut, onRejected }: ShellProps) => {
   const api = useApi();
   const [projectId, setProjectId] = useState<string | null>(projectFromHash);
   const [tab, setTab] = useState<Tab>("board");
@@ -185,7 +197,16 @@ const Shell = ({ onSignOut }: { onSignOut: () => void }) => {
   const live = { refetchInterval: REFRESH_MS };
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects, ...live });
-  const tasks = useQuery({ queryKey: ["tasks", projectId], queryFn: () => api.tasks(projectId), ...live });
+  const openTasks = useQuery({
+    queryKey: ["tasks", "open", projectId],
+    queryFn: () => api.openTasks(projectId),
+    ...live,
+  });
+  const finishedTasks = useQuery({
+    queryKey: ["tasks", "finished", projectId],
+    queryFn: () => api.finishedTasks(projectId),
+    ...live,
+  });
   const questions = useQuery({
     queryKey: ["questions", projectId],
     queryFn: () => api.openQuestions(projectId),
@@ -199,14 +220,35 @@ const Shell = ({ onSignOut }: { onSignOut: () => void }) => {
   const agents = useQuery({ queryKey: ["agents"], queryFn: api.agents, ...live });
   const events = useQuery({ queryKey: ["events", projectId], queryFn: () => api.events(projectId), ...live });
 
-  const failure = projects.error ?? tasks.error;
+  // Every query is checked: if only the questions failed to load, the
+  // needs-you band would vanish silently, and it is the owner's only alarm.
+  const failure =
+    projects.error ??
+    openTasks.error ??
+    finishedTasks.error ??
+    questions.error ??
+    messages.error ??
+    agents.error ??
+    events.error;
   useEffect(() => {
-    if (failure instanceof ApiError && failure.status === 401) onSignOut();
-  }, [failure, onSignOut]);
+    if (failure instanceof ApiError && failure.status === 401) onRejected();
+  }, [failure, onRejected]);
+
+  const known = projects.data?.some((candidate) => candidate.id === projectId) ?? true;
+  useEffect(() => {
+    // A bookmarked or archived project no longer exists on the board; fall
+    // back to the overview instead of showing its tasks under a wrong title.
+    if (projectId !== null && !known) select(null);
+  }, [projectId, known]);
 
   const projectList = projects.data ?? [];
   const project = projectList.find((candidate) => candidate.id === projectId) ?? null;
-  const taskList = tasks.data ?? [];
+  const openList = openTasks.data ?? [];
+  const taskList = [...openList, ...(finishedTasks.data ?? [])];
+  const finishedTotal = (project === null ? projectList : [project]).reduce(
+    (total, each) => total + each.task_counts.done + each.task_counts.cancelled,
+    0,
+  );
   const nameOf = (id: string) => projectList.find((candidate) => candidate.id === id)?.name ?? id;
   const newTask = () => setDialog(projectList.length === 0 ? "project" : "task");
 
@@ -221,20 +263,25 @@ const Shell = ({ onSignOut }: { onSignOut: () => void }) => {
       />
       <main className="main">
         {failure !== null && <ErrorText message={failure.message} />}
-        <ProjectHeader project={project} onNewTask={newTask} />
+        <ProjectHeader project={project} onNewTask={newTask} onArchived={() => select(null)} />
         <NeedsYou
           questions={questions.data ?? []}
           tasks={taskList}
           projects={projectList}
           onOpenTask={setOpenTask}
         />
-        <div className="tabs" role="tablist">
+        <nav className="tabs" aria-label="Project sections">
           {TABS.map(({ id, label }) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
+            <button
+              key={id}
+              type="button"
+              aria-current={tab === id ? "page" : undefined}
+              onClick={() => setTab(id)}
+            >
               {label}
             </button>
           ))}
-        </div>
+        </nav>
         {tab === "board" && projectList.length === 0 && projects.isSuccess && (
           <div className="blank">
             <h3>Start with a project</h3>
@@ -244,9 +291,10 @@ const Shell = ({ onSignOut }: { onSignOut: () => void }) => {
             </button>
           </div>
         )}
-        {tab === "board" && projectList.length > 0 && tasks.isSuccess && (
+        {tab === "board" && projectList.length > 0 && openTasks.isSuccess && finishedTasks.isSuccess && (
           <Board
             tasks={taskList}
+            finishedTotal={finishedTotal}
             leaseMinutes={me.data?.lease_minutes ?? 30}
             projectName={projectId === null ? nameOf : null}
             onOpenTask={setOpenTask}
@@ -273,7 +321,6 @@ const Shell = ({ onSignOut }: { onSignOut: () => void }) => {
         <NewTaskDialog
           projects={projectList}
           projectId={projectId}
-          openTasks={taskList.filter((task) => task.status !== "done" && task.status !== "cancelled")}
           onClose={() => setDialog(null)}
         />
       )}
@@ -300,6 +347,13 @@ export const App = () => {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  const leave = (wasRejected: boolean) => {
+    window.localStorage.removeItem(TOKEN_KEY);
+    // Only a refused token is an error; signing out on purpose is not.
+    setRejected(wasRejected);
+    setToken("");
+  };
+
   if (token === "") {
     return (
       <SignIn
@@ -315,11 +369,8 @@ export const App = () => {
   return (
     <ApiProvider value={api}>
       <Shell
-        onSignOut={() => {
-          window.localStorage.removeItem(TOKEN_KEY);
-          setRejected(true);
-          setToken("");
-        }}
+        onSignOut={() => leave(false)}
+        onRejected={() => leave(true)}
       />
     </ApiProvider>
   );

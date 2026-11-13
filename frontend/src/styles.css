@@ -416,7 +416,7 @@ label > * {
   margin-bottom: -1px;
 }
 
-.tabs button[aria-selected="true"] {
+.tabs button[aria-current="page"] {
   color: var(--ink);
   border-bottom-color: var(--ink);
 }

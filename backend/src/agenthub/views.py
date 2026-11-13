@@ -116,11 +116,7 @@ def check_in(conn: sqlite3.Connection, agent: Agent, now: datetime) -> CheckIn:
         The agent's own work, mail and questions, plus the active projects.
     """
     unread = comms.read_inbox(conn, agent=agent.id, now=now, mark_read=False)
-    reserved = [
-        task
-        for task in tasks.list_tasks(conn, statuses=[TaskStatus.QUEUED])
-        if task.assignee == agent.id
-    ]
+    reserved = tasks.list_tasks(conn, statuses=[TaskStatus.QUEUED], assignee=agent.id)
     return CheckIn(
         agent=agent,
         your_tasks=tasks.list_tasks(conn, statuses=[TaskStatus.IN_PROGRESS], claimed_by=agent.id),

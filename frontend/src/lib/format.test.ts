@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Task } from "../api";
-import { leaseFraction, sortIntoLanes, timeAgo } from "./format";
+import { isWebUrl, leaseFraction, sortIntoLanes, timeAgo } from "./format";
 
 const NOW = new Date("2026-01-01T12:00:00Z");
 
@@ -14,6 +14,7 @@ const task = (overrides: Partial<Task>): Task => ({
   priority: "normal",
   created_by: "owner",
   assignee: null,
+  reserved_until: null,
   claimed_by: null,
   lease_expires_at: null,
   handoff: null,
@@ -110,5 +111,20 @@ describe("sortIntoLanes", () => {
       blocked: [],
       finished: [],
     });
+  });
+});
+
+describe("isWebUrl", () => {
+  it("accepts http and https links", () => {
+    expect(isWebUrl("https://example.test/pr/1")).toBe(true);
+    expect(isWebUrl("HTTP://example.test")).toBe(true);
+  });
+
+  it("rejects links that would run code or are not links at all", () => {
+    expect(isWebUrl("javascript:alert(1)")).toBe(false);
+    expect(isWebUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isWebUrl(" https://example.test")).toBe(false);
+    expect(isWebUrl("")).toBe(false);
+    expect(isWebUrl(null)).toBe(false);
   });
 });

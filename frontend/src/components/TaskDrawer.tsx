@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import type { Priority, Task, TaskDetail } from "../api";
+import type { Priority, Task, TaskDetail, TaskEdit } from "../api";
 import { ErrorText, Modal, REFRESH_MS, useAction, useApi, useNow } from "../hooks";
-import { STATUS_LABEL, minutesLeft, timeAgo } from "../lib/format";
+import { STATUS_LABEL, isWebUrl, minutesLeft, timeAgo } from "../lib/format";
 
 const PRIORITIES: Priority[] = ["low", "normal", "high", "urgent"];
 
@@ -21,7 +21,14 @@ const statusLine = (task: Task, now: Date): string => {
   if (task.status === "queued" && !task.ready) {
     return `Held until ${task.blocked_by.map((id) => `#${id}`).join(", ")} ${task.blocked_by.length === 1 ? "is" : "are"} done.`;
   }
-  if (task.status === "queued" && task.assignee !== null) return `Reserved for ${task.assignee}.`;
+  if (task.status === "queued" && task.assignee !== null) {
+    const left = minutesLeft(task.reserved_until, now);
+    return task.reserved_until !== null && left > 0
+      ? `Reserved for ${task.assignee} for another ${left} min, then open to any agent.`
+      : task.reserved_until !== null
+        ? `Was reserved for ${task.assignee}; any agent can claim it now.`
+        : `Reserved for ${task.assignee}.`;
+  }
   if (task.status === "queued") return "Any agent can claim it.";
   if (task.status === "done") return `Finished by ${task.claimed_by ?? "the owner"}.`;
   return "Taken off the board.";
@@ -33,7 +40,17 @@ const EditForm = ({ task, onDone }: { task: Task; onDone: () => void }) => {
   const [description, setDescription] = useState(task.description);
   const [priority, setPriority] = useState<Priority>(task.priority);
   const [assignee, setAssignee] = useState(task.assignee ?? "");
-  const save = useAction(() => api.updateTask(task.id, { title, description, priority, assignee }), onDone);
+  const save = useAction(() => {
+    // Send only what was changed here. The task keeps moving while the form
+    // is open, and resending untouched fields would undo, for example, a
+    // reservation the board made in the meantime.
+    const edit: TaskEdit = {};
+    if (title !== task.title) edit.title = title;
+    if (description !== task.description) edit.description = description;
+    if (priority !== task.priority) edit.priority = priority;
+    if (assignee.trim() !== (task.assignee ?? "")) edit.assignee = assignee.trim();
+    return Object.keys(edit).length === 0 ? Promise.resolve() : api.updateTask(task.id, edit);
+  }, onDone);
   return (
     <form
       className="stack"
@@ -131,8 +148,11 @@ const Actions = ({ task, onEdit }: { task: Task; onEdit: () => void }) => {
 const Composer = ({ task }: { task: Task }) => {
   const api = useApi();
   const [body, setBody] = useState("");
+  // A comment goes to whoever works on the task. Broadcasting it would put
+  // every comment on every task into every agent's inbox.
+  const recipient = task.claimed_by ?? task.assignee;
   const send = useAction(
-    () => api.sendMessage({ body, recipient: null, project_id: task.project_id, task_id: task.id }),
+    () => api.sendMessage({ body, recipient, project_id: task.project_id, task_id: task.id }),
     () => setBody(""),
   );
   return (
@@ -145,7 +165,7 @@ const Composer = ({ task }: { task: Task }) => {
     >
       <input
         aria-label="Comment on this task"
-        placeholder="Leave a comment for whoever works on this"
+        placeholder={recipient === null ? "Leave a comment for whoever picks this up" : `Comment to ${recipient}`}
         value={body}
         onChange={(event) => setBody(event.target.value)}
       />
@@ -195,8 +215,8 @@ const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: n
             <p className="fine git">
               {task.branch !== null && <code>{task.branch}</code>}
               {task.commit_sha !== null && <code>{task.commit_sha.slice(0, 10)}</code>}
-              {task.pr_url !== null && (
-                <a href={task.pr_url} target="_blank" rel="noreferrer">
+              {isWebUrl(task.pr_url) && (
+                <a href={task.pr_url} target="_blank" rel="noopener noreferrer">
                   Pull request
                 </a>
               )}
@@ -218,6 +238,8 @@ const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: n
                   <p>
                     <strong>{question.answered_by}:</strong> {question.answer}
                   </p>
+                ) : question.status === "withdrawn" ? (
+                  <p className="fine">Withdrawn: the task was cancelled, closed or requeued first.</p>
                 ) : (
                   <p className="fine">Not answered yet. Answer it at the top of the board.</p>
                 )}

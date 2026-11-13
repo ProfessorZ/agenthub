@@ -1,15 +1,19 @@
 """Agent-to-agent messages and the needs-human inbox."""
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from agenthub.db import from_iso, to_iso
 from agenthub.errors import ConflictError, InvalidError, NotFoundError
 from agenthub.models import Message, Question, QuestionKind, QuestionStatus, TaskStatus
-from agenthub.store import agents, events
+from agenthub.store import agents, events, limits
 from agenthub.store.projects import require_project
 
 _PREVIEW_LENGTH = 80
+# How long a task stays reserved for the agent that asked, counted from the
+# answer. Long enough for a session that is polling to come back for it; short
+# enough that a session which ended does not hold the task forever.
+RESERVATION_GRACE = timedelta(hours=1)
 
 
 def _preview(text: str) -> str:
@@ -80,6 +84,17 @@ def send_message(
     """
     if not body.strip():
         raise InvalidError("Message body must not be blank.")
+    limits.check_length(body, "Message", limits.BODY_MAX)
+    limits.check_length(recipient, "Recipient", limits.NAME_MAX)
+    if task_id is not None:
+        task = conn.execute("SELECT project_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if task is None:
+            raise NotFoundError(f"Task #{task_id} does not exist.")
+        if project_id is not None and project_id != task["project_id"]:
+            raise InvalidError(
+                f"Task #{task_id} belongs to project '{task['project_id']}', not '{project_id}'."
+            )
+        project_id = task["project_id"]
     if project_id is not None:
         require_project(conn, project_id)
     agents.touch(conn, sender, now)
@@ -200,17 +215,29 @@ def ask_question(
         The open question.
 
     Raises:
-        InvalidError: If the body is blank.
+        InvalidError: If the body is blank or the task is in another project.
         NotFoundError: If the project or task does not exist.
+        ConflictError: If a blocking question targets a task another agent holds.
     """
     require_project(conn, project_id)
     if not body.strip():
         raise InvalidError("Question body must not be blank.")
+    limits.check_length(body, "Question", limits.BODY_MAX)
     task = None
     if task_id is not None:
         task = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if task is None:
             raise NotFoundError(f"Task #{task_id} does not exist.")
+        if task["project_id"] != project_id:
+            raise InvalidError(
+                f"Task #{task_id} belongs to project '{task['project_id']}', not '{project_id}'."
+            )
+        holder = task["claimed_by"]
+        if blocking and task["status"] == TaskStatus.IN_PROGRESS and holder != asked_by:
+            # Parking drops the claim, so only the agent doing the work may do it.
+            raise ConflictError(
+                f"Task #{task_id} is held by '{holder}'. Ask with blocking=false, or message them."
+            )
     stamp = to_iso(now)
     cursor = conn.execute(
         "INSERT INTO questions (project_id, task_id, asked_by, kind, body, blocking, created_at)"
@@ -234,8 +261,9 @@ def ask_question(
         was_holder = task["claimed_by"] == asked_by
         conn.execute(
             "UPDATE tasks SET status = ?, claimed_by = NULL, lease_expires_at = NULL,"
-            " assignee = CASE WHEN ? THEN ? ELSE assignee END, updated_at = ? WHERE id = ?",
-            (TaskStatus.BLOCKED, int(was_holder), asked_by, stamp, task_id),
+            " assignee = CASE WHEN ? THEN ? ELSE COALESCE(assignee, ?) END,"
+            " reserved_until = NULL, updated_at = ? WHERE id = ?",
+            (TaskStatus.BLOCKED, int(was_holder), asked_by, asked_by, stamp, task_id),
         )
         events.record(
             conn,
@@ -327,8 +355,13 @@ def answer_question(
     question = get_question(conn, question_id)
     if not answer.strip():
         raise InvalidError("Answer must not be blank.")
+    limits.check_length(answer, "Answer", limits.BODY_MAX)
     if question.status is QuestionStatus.ANSWERED:
         raise ConflictError(f"Question #{question_id} was already answered.")
+    if question.status is QuestionStatus.WITHDRAWN:
+        raise ConflictError(
+            f"Question #{question_id} was withdrawn: its task was cancelled, closed or requeued."
+        )
     stamp = to_iso(now)
     conn.execute(
         "UPDATE questions SET status = ?, answer = ?, answered_by = ?, answered_at = ?"
@@ -345,7 +378,7 @@ def answer_question(
         task_id=question.task_id,
     )
     if question.task_id is not None and question.blocking:
-        _unblock_if_clear(conn, question.task_id, answered_by, now)
+        _unblock_if_clear(conn, question.task_id, answered_by, question.asked_by, now)
     # The asker may be mid-session and polling its inbox rather than the question.
     send_message(
         conn,
@@ -359,7 +392,9 @@ def answer_question(
     return get_question(conn, question_id)
 
 
-def _unblock_if_clear(conn: sqlite3.Connection, task_id: int, actor: str, now: datetime) -> None:
+def _unblock_if_clear(
+    conn: sqlite3.Connection, task_id: int, actor: str, asker: str, now: datetime
+) -> None:
     still_open = conn.execute(
         "SELECT COUNT(*) FROM questions WHERE task_id = ? AND blocking = 1 AND status = ?",
         (task_id, QuestionStatus.OPEN),
@@ -367,9 +402,17 @@ def _unblock_if_clear(conn: sqlite3.Connection, task_id: int, actor: str, now: d
     if still_open:
         return
     unblocked = conn.execute(
-        "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND status = ?"
-        " RETURNING title, project_id",
-        (TaskStatus.QUEUED, to_iso(now), task_id, TaskStatus.BLOCKED),
+        "UPDATE tasks SET status = ?, updated_at = ?,"
+        " reserved_until = CASE WHEN assignee = ? THEN ? ELSE reserved_until END"
+        " WHERE id = ? AND status = ? RETURNING title, project_id",
+        (
+            TaskStatus.QUEUED,
+            to_iso(now),
+            asker,
+            to_iso(now + RESERVATION_GRACE),
+            task_id,
+            TaskStatus.BLOCKED,
+        ),
     ).fetchone()
     if unblocked is None:
         return

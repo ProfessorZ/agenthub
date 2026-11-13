@@ -311,3 +311,33 @@ class TestListing:
         # Assert
         assert [t.title for t in queued] == ["queued one"]
         assert len(everything) == 2
+
+    def test_recent_first_returns_the_latest_finished_work(self, conn, project_id, now):
+        # Arrange: three finished tasks; the board only asks for the newest two.
+        for index in range(3):
+            task = _task(conn, project_id, now, title=f"task {index}")
+            tasks.claim_task(conn, agent="a1", now=now, lease=LEASE, task_id=task.id)
+            tasks.complete_task(
+                conn,
+                task_id=task.id,
+                actor="a1",
+                handoff="done",
+                now=now + timedelta(minutes=index),
+            )
+
+        # Act
+        latest = tasks.list_tasks(conn, statuses=[TaskStatus.DONE], recent_first=True, limit=2)
+
+        # Assert
+        assert [t.title for t in latest] == ["task 2", "task 1"]
+
+    def test_list_filters_by_assignee(self, conn, project_id, now):
+        # Arrange
+        _task(conn, project_id, now, title="for a1", assignee="a1")
+        _task(conn, project_id, now, title="for anyone")
+
+        # Act
+        mine = tasks.list_tasks(conn, assignee="a1")
+
+        # Assert
+        assert [t.title for t in mine] == ["for a1"]

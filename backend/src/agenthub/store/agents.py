@@ -13,10 +13,25 @@ PRESENCE_WINDOW = timedelta(minutes=5)
 MAX_AGENT_ID_LENGTH = 80
 
 
-def _clean_id(agent_id: str) -> str:
+def clean_id(agent_id: str) -> str:
+    """Validate an agent name.
+
+    Args:
+        agent_id: The name an agent gave for itself.
+
+    Returns:
+        The name, unchanged.
+
+    Raises:
+        InvalidError: If the name is empty, too long, padded or contains line breaks.
+    """
     cleaned = agent_id.strip()
     if not cleaned:
         raise InvalidError("Agent name must not be empty.")
+    # Claims and inboxes match names exactly, so " a1" and "a1" would be two
+    # agents that look the same on the board.
+    if cleaned != agent_id or any(char.isspace() and char != " " for char in agent_id):
+        raise InvalidError("Agent name must not start or end with spaces or contain line breaks.")
     if len(cleaned) > MAX_AGENT_ID_LENGTH:
         raise InvalidError(f"Agent name must be at most {MAX_AGENT_ID_LENGTH} characters.")
     return cleaned
@@ -74,7 +89,7 @@ def touch(
     Raises:
         InvalidError: If the name is empty or too long.
     """
-    cleaned = _clean_id(agent_id)
+    cleaned = clean_id(agent_id)
     stamp = to_iso(now)
     conn.execute(
         "INSERT INTO agents (id, kind, description, current_project_id, first_seen_at,"

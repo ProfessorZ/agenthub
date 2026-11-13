@@ -59,10 +59,15 @@ class QuestionKind(StrEnum):
 
 
 class QuestionStatus(StrEnum):
-    """Whether a question still waits for the human."""
+    """Whether a question still waits for the human.
+
+    A question is withdrawn when its task is cancelled, closed or requeued by
+    the owner before it was answered: nobody is waiting on it any more.
+    """
 
     OPEN = "open"
     ANSWERED = "answered"
+    WITHDRAWN = "withdrawn"
 
 
 class NoteKind(StrEnum):
@@ -109,6 +114,7 @@ class Task(BaseModel):
     priority: Priority
     created_by: str
     assignee: str | None
+    reserved_until: datetime | None
     claimed_by: str | None
     lease_expires_at: datetime | None
     handoff: str | None

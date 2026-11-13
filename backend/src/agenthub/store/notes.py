@@ -6,7 +6,7 @@ from datetime import datetime
 from agenthub.db import from_iso, to_iso
 from agenthub.errors import InvalidError, NotFoundError
 from agenthub.models import Note, NoteKind
-from agenthub.store import agents, events
+from agenthub.store import agents, events, limits
 from agenthub.store.projects import require_project
 
 
@@ -66,6 +66,8 @@ def add_note(
     require_project(conn, project_id)
     if not title.strip():
         raise InvalidError("Note title must not be blank.")
+    limits.check_length(title, "Note title", limits.TITLE_MAX)
+    limits.check_length(body, "Note", limits.BODY_MAX)
     stamp = to_iso(now)
     cursor = conn.execute(
         "INSERT INTO notes (project_id, kind, title, body, author, created_at, updated_at)"
@@ -114,6 +116,8 @@ def update_note(
     row = _require_row(conn, note_id)
     if title is not None and not title.strip():
         raise InvalidError("Note title must not be blank.")
+    limits.check_length(title, "Note title", limits.TITLE_MAX)
+    limits.check_length(body, "Note", limits.BODY_MAX)
     conn.execute(
         "UPDATE notes SET title = COALESCE(?, title), body = COALESCE(?, body), updated_at = ?"
         " WHERE id = ?",

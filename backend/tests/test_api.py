@@ -10,6 +10,7 @@ from agenthub.app import create_app
 from agenthub.config import Settings
 
 TOKEN = "test-token"
+AGENT_TOKEN = "agent-test-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 MCP_HEADERS = {**AUTH, "Accept": "application/json, text/event-stream"}
 
@@ -17,7 +18,13 @@ MCP_HEADERS = {**AUTH, "Accept": "application/json, text/event-stream"}
 def _settings(tmp_path: Path, **overrides: object) -> Settings:
     # TestClient sends "Host: testserver", which the MCP endpoint only accepts
     # when that host is explicitly allowed.
-    values = {"data_dir": tmp_path, "token": TOKEN, "allowed_hosts": ("testserver",), **overrides}
+    values = {
+        "data_dir": tmp_path,
+        "token": TOKEN,
+        "agent_token": AGENT_TOKEN,
+        "allowed_hosts": ("testserver",),
+        **overrides,
+    }
     return Settings(**values)  # type: ignore[arg-type]
 
 
@@ -76,7 +83,7 @@ class TestAuth:
 
     def test_url_key_is_refused_unless_enabled(self, client):
         # Act
-        response = _rpc(client, "tools/list", {}, path=f"/k/{TOKEN}/mcp", headers={})
+        response = _rpc(client, "tools/list", {}, path=f"/k/{AGENT_TOKEN}/mcp", headers={})
 
         # Assert
         assert response.status_code in (401, 404)
@@ -246,9 +253,26 @@ class TestMcpEndpoint:
                 keyed_client,
                 "tools/list",
                 {},
-                path=f"/k/{TOKEN}/mcp",
+                path=f"/k/{AGENT_TOKEN}/mcp",
                 headers={"Accept": MCP_HEADERS["Accept"]},
             )
 
         # Assert
         assert response.status_code == 200
+
+
+class TestTaskListing:
+    def test_board_can_ask_for_the_most_recent_finished_tasks(self, client):
+        # Arrange
+        project_id = _project(client)
+        ids = [_task(client, project_id, title=f"task {n}")["id"] for n in range(3)]
+        for task_id in ids:
+            client.post(f"/api/tasks/{task_id}/complete", json={"handoff": "done"}, headers=AUTH)
+
+        # Act
+        response = client.get(
+            "/api/tasks", params={"status": "done", "recent": True, "limit": 2}, headers=AUTH
+        )
+
+        # Assert
+        assert [task["id"] for task in response.json()] == [ids[2], ids[1]]

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     priority INTEGER NOT NULL DEFAULT 1,
     created_by TEXT NOT NULL,
     assignee TEXT,
+    reserved_until TEXT,
     claimed_by TEXT,
     lease_expires_at TEXT,
     handoff TEXT,
@@ -112,8 +113,12 @@ CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
 """
 
 
+# (table, column, declaration) for columns added after the first release.
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (("tasks", "reserved_until", "TEXT"),)
+
+
 @contextmanager
-def connect(path: Path | str) -> Iterator[sqlite3.Connection]:
+def connect(path: Path | str, busy_timeout_ms: int = 10_000) -> Iterator[sqlite3.Connection]:
     """Open a connection to the board database and close it afterwards.
 
     Connections are cheap with SQLite, so every request opens its own instead
@@ -121,20 +126,37 @@ def connect(path: Path | str) -> Iterator[sqlite3.Connection]:
 
     Args:
         path: Location of the database file.
+        busy_timeout_ms: How long to wait for another writer before giving up.
 
     Yields:
         A connection in autocommit mode; use `transaction` to group writes.
     """
     # check_same_thread is off because FastAPI may run the setup and teardown
     # of a request-scoped dependency on different worker threads.
-    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=10)
+    conn = sqlite3.connect(
+        path, isolation_level=None, check_same_thread=False, timeout=busy_timeout_ms / 1000
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     try:
         yield conn
     finally:
         conn.close()
+
+
+def make_private(path: Path) -> None:
+    """Create the database file if needed and restrict it to its owner.
+
+    SQLite would create it readable by every local user. Its WAL and SHM
+    side files inherit the main file's permissions, so fixing this one file
+    covers all three.
+
+    Args:
+        path: Location of the database file.
+    """
+    path.touch(mode=0o600, exist_ok=True)
+    path.chmod(0o600)
 
 
 def migrate(conn: sqlite3.Connection) -> None:
@@ -146,6 +168,12 @@ def migrate(conn: sqlite3.Connection) -> None:
     # WAL lets the web board keep reading while an agent holds a write lock.
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    # CREATE TABLE IF NOT EXISTS leaves an existing table untouched, so columns
+    # introduced after the first release have to be added to older databases.
+    for table, column, declaration in _ADDED_COLUMNS:
+        present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in present:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
 
 @contextmanager
@@ -167,6 +195,40 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
+
+
+@contextmanager
+def snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Run a block of reads against one consistent view of the board.
+
+    A page such as a task's detail is assembled from several queries. Without
+    this an agent's write could land between them and the page would show a
+    state that never existed. Unlike `transaction` it takes no write lock, so
+    reads keep working while a writer is busy.
+
+    Args:
+        conn: Connection in autocommit mode.
+
+    Yields:
+        The same connection, inside a read transaction.
+    """
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    finally:
+        conn.execute("ROLLBACK")
+
+
+def is_busy(error: sqlite3.OperationalError) -> bool:
+    """Tell whether SQLite gave up waiting for another writer.
+
+    Args:
+        error: The error raised by SQLite.
+
+    Returns:
+        True for a lock timeout, which is worth retrying; False otherwise.
+    """
+    return "locked" in str(error) or "busy" in str(error)
 
 
 def to_iso(moment: datetime) -> str:

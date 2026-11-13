@@ -10,6 +10,8 @@ import uvicorn
 from agenthub.app import create_app
 from agenthub.config import Settings, load_settings
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agenthub", description="A board for coding agents.")
@@ -17,28 +19,47 @@ def _parser() -> argparse.ArgumentParser:
     serve = commands.add_parser("serve", help="Run the board server (default).")
     serve.add_argument("--host", help="Interface to listen on (default 127.0.0.1).")
     serve.add_argument("--port", type=int, help="Port to listen on (default 8787).")
-    commands.add_parser("token", help="Print the access token.")
+    token = commands.add_parser("token", help="Print an access token.")
+    token.add_argument(
+        "--agent",
+        action="store_true",
+        help="Print the agent token (MCP only) instead of the owner token.",
+    )
     return parser
 
 
-def _banner(settings: Settings) -> str:
+def banner(settings: Settings, *, interactive: bool) -> str:
+    """Describe the running server for whoever started it.
+
+    Args:
+        settings: Runtime settings.
+        interactive: Whether the output goes to a terminal someone is watching.
+
+    Returns:
+        The start-up message.
+    """
     base = f"http://{settings.host}:{settings.port}"
-    # The token rides in the URL fragment, which browsers never send to a
-    # server, so it stays out of access logs.
-    board = (
-        f"{base}/#token={settings.token}"
-        if settings.ui_dir is not None
-        else "not built (run `pnpm build` in frontend/)"
-    )
-    return "\n".join(
-        [
-            "Agenthub is running.",
-            f"  Board:    {board}",
-            f"  MCP:      {base}/mcp   (Authorization: Bearer <token>)",
-            f"  Data:     {settings.data_dir}",
-            "  Token:    run `agenthub token`",
-        ]
-    )
+    if settings.ui_dir is None:
+        board = "not built (run `pnpm build` in frontend/)"
+    elif interactive:
+        # The token rides in the URL fragment, which browsers never send to a
+        # server. It is only shown on a terminal: redirected output usually
+        # ends up in a log file that outlives the session.
+        board = f"{base}/#token={settings.token}"
+    else:
+        board = f"{base}/   (sign in with the token from `agenthub token`)"
+    lines = [
+        "Agenthub is running.",
+        f"  Board:  {board}",
+        f"  MCP:    {base}/mcp   (bearer token from `agenthub token --agent`)",
+        f"  Data:   {settings.data_dir}",
+    ]
+    if settings.host not in _LOOPBACK_HOSTS:
+        lines.append(
+            "  Warning: listening beyond this machine over plain HTTP, so tokens travel "
+            "unencrypted. Put a TLS-terminating proxy or tunnel in front."
+        )
+    return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -53,14 +74,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = load_settings()
     if args.command == "token":
-        print(settings.token)
+        print(settings.agent_token if args.agent else settings.token)
         return 0
 
     host = getattr(args, "host", None) or settings.host
     port = getattr(args, "port", None) or settings.port
     settings = replace(settings, host=host, port=port)
-    print(_banner(settings), file=sys.stderr)
-    uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
+    print(banner(settings, interactive=sys.stderr.isatty()), file=sys.stderr)
+    uvicorn.run(
+        create_app(settings),
+        host=host,
+        port=port,
+        log_level="info",
+        # With URL-key auth the agent token is part of the request path, and
+        # the access log would write it to disk on every call.
+        access_log=not settings.url_key_auth,
+    )
     return 0
 
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
@@ -12,7 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from agenthub import db
 from agenthub.api import router
-from agenthub.auth import require_token
+from agenthub.auth import require_token, validate_tokens
 from agenthub.config import Settings
 from agenthub.errors import BoardError, ConflictError, InvalidError, NotFoundError
 from agenthub.mcp_server import build_server
@@ -51,7 +52,10 @@ def _transport_security(settings: Settings) -> TransportSecuritySettings:
 
 
 def _expire_leases(settings: Settings) -> None:
-    with db.connect(settings.db_path) as conn, db.transaction(conn):
+    with (
+        db.connect(settings.db_path, settings.busy_timeout_ms) as conn,
+        db.transaction(conn),
+    ):
         expired = tasks.expire_leases(conn, now=db.utc_now())
     if expired:
         logger.info("Requeued tasks with expired leases: %s", expired)
@@ -65,6 +69,17 @@ async def _sweep_forever(settings: Settings) -> None:
         except Exception:
             # A failed sweep must not end the loop; the next pass retries.
             logger.exception("Lease sweep failed")
+
+
+def _database_error(_: Request, error: Exception) -> JSONResponse:
+    if isinstance(error, sqlite3.OperationalError) and db.is_busy(error):
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "The board is busy with another write. Try again in a moment."},
+            headers={"Retry-After": "1"},
+        )
+    logger.exception("Database error", exc_info=error)
+    return JSONResponse(status_code=500, content={"detail": "The board hit a database error."})
 
 
 def _board_error(_: Request, error: Exception) -> JSONResponse:
@@ -81,6 +96,10 @@ def create_app(settings: Settings) -> FastAPI:
     Returns:
         The ASGI application serving ``/api``, ``/mcp`` and the web board.
     """
+    # Checked here because Starlette builds middleware lazily: a bad token
+    # pair must stop the server from starting, not fail the first request.
+    validate_tokens(settings.token, settings.agent_token)
+    db.make_private(settings.db_path)
     with db.connect(settings.db_path) as conn:
         db.migrate(conn)
 
@@ -105,14 +124,29 @@ def create_app(settings: Settings) -> FastAPI:
             with suppress(asyncio.CancelledError):
                 await sweeper
 
-    app = FastAPI(title="Agenthub", version="0.1.0", lifespan=lifespan)
+    # The interactive API docs would sit outside the token check and describe
+    # every endpoint to anyone who can reach the server, so they are off.
+    app = FastAPI(
+        title="Agenthub",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.settings = settings
     app.add_exception_handler(BoardError, _board_error)
+    app.add_exception_handler(sqlite3.OperationalError, _database_error)
     app.include_router(router)
     # The MCP route is added directly instead of mounting the sub-application:
     # a mount would redirect POST /mcp to /mcp/, which MCP clients do not follow.
     app.router.routes.extend(mcp_app.routes)
     if settings.ui_dir is not None:
         app.mount("/", StaticFiles(directory=settings.ui_dir, html=True), name="board")
-    app.add_middleware(require_token, token=settings.token, url_key_auth=settings.url_key_auth)
+    app.add_middleware(
+        require_token,
+        owner_token=settings.token,
+        agent_token=settings.agent_token,
+        url_key_auth=settings.url_key_auth,
+    )
     return app

@@ -68,10 +68,22 @@ interface ModalProps {
 /** A native modal dialog: focus trapping and Escape handling come for free. */
 export const Modal = ({ title, onClose, variant = "dialog", children }: ModalProps) => {
   const ref = useRef<HTMLDialogElement>(null);
+  const opener = useRef<Element | null>(null);
   useEffect(() => {
     const dialog = ref.current;
-    if (dialog !== null && !dialog.open) dialog.showModal();
+    if (dialog === null || dialog.open) return;
+    opener.current = document.activeElement;
+    dialog.showModal();
   }, []);
+  useEffect(
+    () => () => {
+      // The dialog is removed rather than closed, so the browser does not
+      // return focus by itself; keyboard users would be dropped at the top.
+      const previous = opener.current;
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    },
+    [],
+  );
   return (
     <dialog
       ref={ref}

@@ -1,6 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import type { Priority, Project, Task } from "../api";
+import type { Priority, Project } from "../api";
 import { ErrorText, Modal, useAction, useApi } from "../hooks";
 
 const PRIORITIES: Priority[] = ["low", "normal", "high", "urgent"];
@@ -9,15 +10,15 @@ interface NewTaskProps {
   projects: Project[];
   /** Project preselected from the current view, if any. */
   projectId: string | null;
-  /** Open tasks offered as prerequisites. */
-  openTasks: Task[];
   onClose: () => void;
 }
 
 /** Dialog for queueing a task. */
-export const NewTaskDialog = ({ projects, projectId, openTasks, onClose }: NewTaskProps) => {
+export const NewTaskDialog = ({ projects, projectId, onClose }: NewTaskProps) => {
   const api = useApi();
-  const [project, setProject] = useState(projectId ?? projects[0]?.id ?? "");
+  // The preselected project may have been archived since the view was opened.
+  const preselected = projects.some((option) => option.id === projectId) ? projectId : null;
+  const [project, setProject] = useState(preselected ?? projects[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<Priority>("normal");
@@ -35,7 +36,14 @@ export const NewTaskDialog = ({ projects, projectId, openTasks, onClose }: NewTa
       }),
     onClose,
   );
-  const candidates = openTasks.filter((task) => task.project_id === project);
+  // Prerequisites are loaded for the project chosen in this dialog, which need
+  // not be the one the board is currently showing.
+  const candidates =
+    useQuery({
+      queryKey: ["tasks", "open", project],
+      queryFn: () => api.openTasks(project),
+      enabled: project !== "",
+    }).data ?? [];
 
   return (
     <Modal title="Queue a task" onClose={onClose}>
@@ -48,7 +56,15 @@ export const NewTaskDialog = ({ projects, projectId, openTasks, onClose }: NewTa
       >
         <label>
           Project
-          <select value={project} onChange={(event) => setProject(event.target.value)} required>
+          <select
+            value={project}
+            onChange={(event) => {
+              setProject(event.target.value);
+              // Selections from the previous project would be submitted unseen.
+              setDependsOn([]);
+            }}
+            required
+          >
             {projects.map((option) => (
               <option key={option.id} value={option.id}>
                 {option.name}

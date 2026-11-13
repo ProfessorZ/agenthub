@@ -8,7 +8,10 @@ import { leaseFraction, minutesLeft, sortIntoLanes, timeAgo } from "../lib/forma
 const FINISHED_PREVIEW = 8;
 
 interface BoardProps {
+  /** Open tasks plus the most recent finished ones. */
   tasks: Task[];
+  /** How many finished tasks exist in total; more than were loaded, eventually. */
+  finishedTotal: number;
   leaseMinutes: number;
   /** Shown on each row when the board spans every project. */
   projectName: ((projectId: string) => string) | null;
@@ -57,7 +60,14 @@ const Lane = ({ title, count, hint, ordered = false, children }: LaneProps) => {
 };
 
 /** The task lanes: what is next, what is running, what waits on the owner, what is finished. */
-export const Board = ({ tasks, leaseMinutes, projectName, onOpenTask, onNewTask }: BoardProps) => {
+export const Board = ({
+  tasks,
+  finishedTotal,
+  leaseMinutes,
+  projectName,
+  onOpenTask,
+  onNewTask,
+}: BoardProps) => {
   const now = useNow();
   const [showAllFinished, setShowAllFinished] = useState(false);
   const lanes = sortIntoLanes(tasks);
@@ -137,7 +147,7 @@ export const Board = ({ tasks, leaseMinutes, projectName, onOpenTask, onNewTask 
         ))}
       </Lane>
 
-      <Lane title="Finished" count={lanes.finished.length} hint="Nothing finished yet.">
+      <Lane title="Finished" count={finishedTotal} hint="Nothing finished yet.">
         {finished.map((task) => (
           <li key={task.id}>
             <Row task={task} onOpen={onOpenTask} projectName={projectName}>
@@ -151,8 +161,14 @@ export const Board = ({ tasks, leaseMinutes, projectName, onOpenTask, onNewTask 
         {lanes.finished.length > FINISHED_PREVIEW && (
           <li>
             <button type="button" className="link" onClick={() => setShowAllFinished(!showAllFinished)}>
-              {showAllFinished ? "Show fewer" : `Show all ${lanes.finished.length}`}
+              {showAllFinished ? "Show fewer" : `Show the latest ${lanes.finished.length}`}
             </button>
+          </li>
+        )}
+        {showAllFinished && finishedTotal > lanes.finished.length && (
+          <li className="fine">
+            Showing the {lanes.finished.length} most recent of {finishedTotal}. Older tasks are kept; an agent
+            can read them with get_task.
           </li>
         )}
       </Lane>

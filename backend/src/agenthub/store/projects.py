@@ -7,7 +7,7 @@ from datetime import datetime
 from agenthub.db import from_iso, to_iso
 from agenthub.errors import ConflictError, InvalidError, NotFoundError
 from agenthub.models import Project, ProjectStatus, QuestionStatus, TaskStatus
-from agenthub.store import agents, events
+from agenthub.store import agents, events, limits
 
 
 def slugify(name: str) -> str:
@@ -99,6 +99,9 @@ def create_project(
     slug = slugify(project_id or name)
     if not name.strip() or not slug:
         raise InvalidError("Project name must contain letters or digits.")
+    limits.check_length(name, "Project name", limits.TITLE_MAX)
+    limits.check_length(description, "Project description", limits.BODY_MAX)
+    limits.check_length(repo_url, "Repository", limits.URL_MAX)
     exists = conn.execute("SELECT 1 FROM projects WHERE id = ?", (slug,)).fetchone()
     if exists is not None:
         raise ConflictError(f"Project '{slug}' already exists.")
@@ -186,6 +189,9 @@ def update_project(
     require_project(conn, project_id)
     if name is not None and not name.strip():
         raise InvalidError("Project name must not be blank.")
+    limits.check_length(name, "Project name", limits.TITLE_MAX)
+    limits.check_length(description, "Project description", limits.BODY_MAX)
+    limits.check_length(repo_url, "Repository", limits.URL_MAX)
     conn.execute(
         "UPDATE projects SET name = COALESCE(?, name), description = COALESCE(?, description),"
         " repo_url = CASE WHEN ? IS NULL THEN repo_url ELSE NULLIF(?, '') END,"

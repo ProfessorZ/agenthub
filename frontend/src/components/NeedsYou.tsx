@@ -76,7 +76,7 @@ const QuestionCard = ({ question, task, projectName, onOpenTask }: QuestionCardP
               Send answer
             </button>
           )}
-          {question.blocking && task !== undefined && (
+          {question.blocking && task?.status === "blocked" && (
             <span className="ask-hint">The task is parked until you answer.</span>
           )}
         </div>

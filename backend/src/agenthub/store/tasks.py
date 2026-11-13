@@ -6,14 +6,32 @@ from datetime import datetime, timedelta
 
 from agenthub.db import from_iso, to_iso
 from agenthub.errors import ConflictError, InvalidError, NotFoundError
-from agenthub.models import PRIORITY_RANK, RANK_PRIORITY, Priority, Task, TaskStatus
-from agenthub.store import agents, events
+from agenthub.models import (
+    PRIORITY_RANK,
+    RANK_PRIORITY,
+    Priority,
+    QuestionStatus,
+    Task,
+    TaskStatus,
+)
+from agenthub.store import agents, events, limits
 from agenthub.store.projects import require_project
 
-# A queued task is ready once every task it depends on is done.
+# A queued task is ready once every task it depends on is settled: done, or
+# cancelled. A cancelled prerequisite will never be done, so treating it as
+# blocking would strand everything behind it.
+_SETTLED = (TaskStatus.DONE, TaskStatus.CANCELLED)
+_OPEN = (TaskStatus.QUEUED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED)
 _READY = (
     "NOT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks dep ON dep.id = d.depends_on_id"
-    " WHERE d.task_id = t.id AND dep.status != 'done')"
+    " WHERE d.task_id = t.id AND dep.status NOT IN ('done', 'cancelled'))"
+)
+# A reservation holds for its agent only. One created by parking a task on a
+# question also lapses some time after the answer (`reserved_until`), so a
+# session that never returns cannot hold the task hostage.
+_AVAILABLE_TO_AGENT = (
+    "(t.assignee IS NULL OR t.assignee = ?"
+    " OR (t.reserved_until IS NOT NULL AND t.reserved_until < ?))"
 )
 
 
@@ -30,7 +48,7 @@ def _hydrate(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> list[Task
         [row["id"] for row in rows],
     ):
         depends_on.setdefault(dep["task_id"], []).append(dep["depends_on_id"])
-        if dep["status"] != TaskStatus.DONE:
+        if dep["status"] not in _SETTLED:
             blocked_by.setdefault(dep["task_id"], []).append(dep["depends_on_id"])
     return [
         _task(row, depends_on.get(row["id"], []), blocked_by.get(row["id"], [])) for row in rows
@@ -57,6 +75,7 @@ def _task(row: sqlite3.Row, depends_on: list[int], blocked_by: list[int]) -> Tas
         branch=row["branch"],
         pr_url=row["pr_url"],
         commit_sha=row["commit_sha"],
+        reserved_until=from_iso(row["reserved_until"]),
         depends_on=depends_on,
         blocked_by=blocked_by,
         ready=status is TaskStatus.QUEUED and not blocked_by,
@@ -78,6 +97,11 @@ def _require_row(conn: sqlite3.Connection, task_id: int) -> sqlite3.Row:
 def _require_claimed_by(row: sqlite3.Row, actor: str) -> None:
     if row["status"] == TaskStatus.IN_PROGRESS and row["claimed_by"] == actor:
         return
+    if row["status"] == TaskStatus.BLOCKED:
+        raise ConflictError(
+            f"Task #{row['id']} is parked, waiting for the owner to answer a question."
+            " Claim it again once it is answered."
+        )
     raise ConflictError(
         f"Task #{row['id']} is not claimed by '{actor}' (status: {row['status']})."
         " The lease may have expired; claim it again before continuing."
@@ -111,6 +135,18 @@ def _depends_on(conn: sqlite3.Connection, task_id: int, target_id: int) -> bool:
     return row is not None
 
 
+def _withdraw_questions(conn: sqlite3.Connection, task_id: int, now: datetime) -> None:
+    """Close a task's open questions once nobody is waiting for the answers.
+
+    Without this they would stay in the owner's needs-you list, asking for a
+    decision about work that was cancelled, closed or handed back.
+    """
+    conn.execute(
+        "UPDATE questions SET status = ?, answered_at = ? WHERE task_id = ? AND status = ?",
+        (QuestionStatus.WITHDRAWN, to_iso(now), task_id, QuestionStatus.OPEN),
+    )
+
+
 def get_task(conn: sqlite3.Connection, task_id: int) -> Task:
     """Return one task.
 
@@ -133,15 +169,20 @@ def list_tasks(
     project_id: str | None = None,
     statuses: Sequence[TaskStatus] | None = None,
     claimed_by: str | None = None,
+    assignee: str | None = None,
+    recent_first: bool = False,
     limit: int = 500,
 ) -> list[Task]:
-    """Return tasks in queue order: highest priority first, then oldest.
+    """Return tasks, by default in queue order: highest priority first, then oldest.
 
     Args:
         conn: Board database connection.
         project_id: Only tasks of this project.
         statuses: Only tasks in one of these states.
         claimed_by: Only tasks currently claimed by this agent.
+        assignee: Only tasks reserved for this agent.
+        recent_first: Order by last change, newest first, instead of queue order.
+            Used for finished work, where the queue order means nothing.
         limit: Maximum number of tasks.
 
     Returns:
@@ -158,9 +199,13 @@ def list_tasks(
     if claimed_by is not None:
         clauses.append("claimed_by = ?")
         params.append(claimed_by)
+    if assignee is not None:
+        clauses.append("assignee = ?")
+        params.append(assignee)
+    order = "updated_at DESC, id DESC" if recent_first else "priority DESC, created_at, id"
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     rows = conn.execute(
-        f"SELECT * FROM tasks {where} ORDER BY priority DESC, created_at, id LIMIT ?",
+        f"SELECT * FROM tasks {where} ORDER BY {order} LIMIT ?",
         (*params, limit),
     ).fetchall()
     return _hydrate(conn, rows)
@@ -201,6 +246,9 @@ def create_task(
     require_project(conn, project_id)
     if not title.strip():
         raise InvalidError("Task title must not be blank.")
+    limits.check_length(title, "Task title", limits.TITLE_MAX)
+    limits.check_length(description, "Task brief", limits.BODY_MAX)
+    limits.check_length(assignee, "Assignee", limits.NAME_MAX)
     stamp = to_iso(now)
     cursor = conn.execute(
         "INSERT INTO tasks (project_id, title, description, priority, created_by, assignee,"
@@ -273,16 +321,24 @@ def update_task(
     row = _require_row(conn, task_id)
     if title is not None and not title.strip():
         raise InvalidError("Task title must not be blank.")
+    limits.check_length(title, "Task title", limits.TITLE_MAX)
+    limits.check_length(description, "Task brief", limits.BODY_MAX)
+    limits.check_length(assignee, "Assignee", limits.NAME_MAX)
+    limits.check_length(branch, "Branch", limits.REFERENCE_MAX)
+    limits.check_length(commit_sha, "Commit", limits.REFERENCE_MAX)
+    limits.check_web_url(pr_url, "Pull request link")
     conn.execute(
         "UPDATE tasks SET title = COALESCE(?, title), description = COALESCE(?, description),"
         " priority = COALESCE(?, priority),"
         " assignee = CASE WHEN ? IS NULL THEN assignee ELSE NULLIF(?, '') END,"
+        " reserved_until = CASE WHEN ? IS NULL THEN reserved_until ELSE NULL END,"
         " branch = COALESCE(?, branch), pr_url = COALESCE(?, pr_url),"
         " commit_sha = COALESCE(?, commit_sha), updated_at = ? WHERE id = ?",
         (
             title.strip() if title else None,
             description,
             PRIORITY_RANK[priority] if priority else None,
+            assignee,
             assignee,
             assignee,
             branch,
@@ -329,7 +385,8 @@ def expire_leases(conn: sqlite3.Connection, *, now: datetime) -> list[int]:
     for row in stale:
         conn.execute(
             "UPDATE tasks SET status = ?, claimed_by = NULL, lease_expires_at = NULL,"
-            " updated_at = ? WHERE id = ?",
+            " assignee = CASE WHEN assignee = claimed_by THEN NULL ELSE assignee END,"
+            " reserved_until = NULL, updated_at = ? WHERE id = ?",
             (TaskStatus.QUEUED, stamp, row["id"]),
         )
         events.record(
@@ -384,28 +441,32 @@ def claim_task(
         NotFoundError: If `task_id` does not exist.
         ConflictError: If `task_id` exists but cannot be claimed right now.
     """
+    agents.clean_id(agent)
     expire_leases(conn, now=now)
     if task_id is not None:
         _require_row(conn, task_id)
 
-    filters = ["t.status = 'queued'", "(t.assignee IS NULL OR t.assignee = ?)", _READY]
-    params: list[str | int] = [agent]
+    stamp = to_iso(now)
+    filters = ["t.status = 'queued'", _AVAILABLE_TO_AGENT, _READY]
+    params: list[str | int] = [agent, stamp]
     if project_id is not None:
         filters.append("t.project_id = ?")
         params.append(project_id)
     if task_id is not None:
         filters.append("t.id = ?")
         params.append(task_id)
-    stamp = to_iso(now)
     # Tasks reserved for this agent come first: usually work it was already
     # doing before it had to stop and ask the human something.
     claimed = conn.execute(
         "UPDATE tasks SET status = 'in_progress', claimed_by = ?, lease_expires_at = ?,"
-        " updated_at = ? WHERE id = ("
+        " updated_at = ?, reserved_until = NULL,"
+        # A lapsed reservation for someone else ends when the task is taken.
+        " assignee = CASE WHEN assignee = ? THEN assignee ELSE NULL END"
+        " WHERE id = ("
         f" SELECT t.id FROM tasks t WHERE {' AND '.join(filters)}"
-        " ORDER BY (t.assignee IS NOT NULL) DESC, t.priority DESC, t.created_at, t.id LIMIT 1"
+        " ORDER BY (t.assignee = ?) DESC, t.priority DESC, t.created_at, t.id LIMIT 1"
         ") AND status = 'queued' RETURNING *",
-        (agent, to_iso(now + lease), stamp, *params),
+        (agent, to_iso(now + lease), stamp, agent, *params, agent),
     ).fetchone()
 
     if claimed is None:
@@ -483,11 +544,18 @@ def complete_task(
     Raises:
         NotFoundError: If the task does not exist.
         InvalidError: If the handoff is blank.
-        ConflictError: If the actor does not hold the claim.
+        ConflictError: If the actor does not hold the claim, or a forced
+            completion targets a task that is already done or cancelled.
     """
     row = _require_row(conn, task_id)
     if not handoff.strip():
         raise InvalidError("A handoff summary is required to complete a task.")
+    if force and row["status"] in _SETTLED:
+        raise ConflictError(f"Task #{task_id} is already {row['status']}. Reopen it first.")
+    limits.check_length(handoff, "Handoff", limits.BODY_MAX)
+    limits.check_length(branch, "Branch", limits.REFERENCE_MAX)
+    limits.check_length(commit_sha, "Commit", limits.REFERENCE_MAX)
+    limits.check_web_url(pr_url, "Pull request link")
     if not force:
         _require_claimed_by(row, actor)
     stamp = to_iso(now)
@@ -508,6 +576,8 @@ def complete_task(
             task_id,
         ),
     )
+    if force:
+        _withdraw_questions(conn, task_id, now)
     agents.touch(conn, actor, now)
     events.record(
         conn,
@@ -551,13 +621,16 @@ def release_task(
     row = _require_row(conn, task_id)
     if not handoff.strip():
         raise InvalidError("A handoff summary is required to release a task.")
+    limits.check_length(handoff, "Handoff", limits.BODY_MAX)
     if not force:
         _require_claimed_by(row, actor)
     elif row["status"] != TaskStatus.IN_PROGRESS:
         raise ConflictError(f"Task #{task_id} is not in progress (status: {row['status']}).")
     conn.execute(
         "UPDATE tasks SET status = ?, handoff = ?, claimed_by = NULL, lease_expires_at = NULL,"
-        " updated_at = ? WHERE id = ?",
+        # Whoever gives a task up should not keep it reserved for themselves.
+        " assignee = CASE WHEN assignee = claimed_by THEN NULL ELSE assignee END,"
+        " reserved_until = NULL, updated_at = ? WHERE id = ?",
         (TaskStatus.QUEUED, handoff.strip(), to_iso(now), task_id),
     )
     agents.touch(conn, actor, now)
@@ -597,12 +670,29 @@ def cancel_task(conn: sqlite3.Connection, *, task_id: int, actor: str, now: date
         " WHERE id = ?",
         (TaskStatus.CANCELLED, to_iso(now), task_id),
     )
+    _withdraw_questions(conn, task_id, now)
     agents.touch(conn, actor, now)
+    marks = ",".join("?" * len(_OPEN))
+    freed = [
+        f"#{dependent['task_id']}"
+        for dependent in conn.execute(
+            "SELECT d.task_id FROM task_dependencies d JOIN tasks t ON t.id = d.task_id"
+            f" WHERE d.depends_on_id = ? AND t.status IN ({marks}) ORDER BY d.task_id",
+            (task_id, *_OPEN),
+        )
+    ]
+    # Say so on the timeline: work that was held back can now start without
+    # its prerequisite, and the owner should not have to discover that later.
+    note = (
+        f"; {', '.join(freed)} no longer wait{'s' if len(freed) == 1 else ''} for it"
+        if freed
+        else ""
+    )
     events.record(
         conn,
         actor=actor,
         type="task.cancelled",
-        summary=f"cancelled “{row['title']}”.",
+        summary=f"cancelled “{row['title']}”{note}.",
         now=now,
         project_id=row["project_id"],
         task_id=task_id,
@@ -631,9 +721,14 @@ def requeue_task(conn: sqlite3.Connection, *, task_id: int, actor: str, now: dat
         raise ConflictError(f"Task #{task_id} is already {row['status']}.")
     conn.execute(
         "UPDATE tasks SET status = ?, claimed_by = NULL, lease_expires_at = NULL,"
-        " completed_at = NULL, updated_at = ? WHERE id = ?",
+        " completed_at = NULL, reserved_until = NULL,"
+        # A parked task was reserved for whoever asked; requeueing it without
+        # an answer hands it to the pool instead.
+        " assignee = CASE WHEN status = 'blocked' THEN NULL ELSE assignee END,"
+        " updated_at = ? WHERE id = ?",
         (TaskStatus.QUEUED, to_iso(now), task_id),
     )
+    _withdraw_questions(conn, task_id, now)
     agents.touch(conn, actor, now)
     events.record(
         conn,
