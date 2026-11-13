@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "agenthub",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["AGENTHUB_DATA_DIR=data", "uv", "run", "--project", "backend", "agenthub", "serve"],
+      "port": 8787
+    }
+  ]
+}

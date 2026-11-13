@@ -1,0 +1,852 @@
+/*
+ * Agenthub board.
+ * A dispatcher's desk: cool paper, navy ink, and one signal colour (amber)
+ * reserved for the only thing that needs the owner's attention.
+ */
+
+:root {
+  --paper: #eef1f5;
+  --surface: #ffffff;
+  --ink: #14213d;
+  --muted: #586579;
+  --line: #d3dae4;
+  --signal: #f2a900;
+  --signal-ink: #2b1d00;
+  --signal-wash: #fff4d1;
+  --running: #2f4fd8;
+  --done: #2a7d51;
+  --danger: #b3261e;
+
+  --display: "Bricolage Grotesque Variable", "Bricolage Grotesque", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, sans-serif;
+  --code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --step--1: 0.8125rem;
+  --step-0: 0.9375rem;
+  --step-1: 1.125rem;
+  --step-2: 1.5rem;
+  --step-3: 2.25rem;
+  --radius: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0f1626;
+    --surface: #18223a;
+    --ink: #e9edf5;
+    --muted: #9ba7bd;
+    --line: #2c3856;
+    --signal: #f5b82e;
+    --signal-ink: #241800;
+    --signal-wash: #3a2f10;
+    --running: #8ea3ff;
+    --done: #62c592;
+    --danger: #ff8a80;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 var(--step-0) / 1.5 var(--body);
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+.wordmark {
+  font-family: var(--display);
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: var(--step-3);
+}
+h2 {
+  font-size: var(--step-2);
+}
+h3 {
+  font-size: var(--step-1);
+}
+h4 {
+  font-size: var(--step-0);
+  font-weight: 600;
+}
+
+code {
+  font-family: var(--code);
+  font-size: 0.9em;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  padding: 0.05em 0.35em;
+  border-radius: 4px;
+}
+
+a {
+  color: var(--running);
+}
+
+.plain {
+  list-style: none;
+  padding: 0;
+}
+
+.fine {
+  font-size: var(--step--1);
+  color: var(--muted);
+}
+
+.prose {
+  max-width: 68ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  color: var(--muted);
+  max-width: 52ch;
+}
+
+.error {
+  color: var(--danger);
+  font-size: var(--step--1);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Controls */
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  padding: 0.45rem 0.9rem;
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+button.secondary:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+button.danger {
+  background: transparent;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+button.quiet,
+button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+button.link {
+  color: var(--running);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  margin-inline-start: 0.25em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--running);
+  outline-offset: 2px;
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.45rem 0.6rem;
+}
+
+textarea {
+  resize: vertical;
+}
+
+label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: var(--step--1);
+  font-weight: 600;
+  flex: 1;
+}
+
+label > * {
+  font-size: var(--step-0);
+  font-weight: 400;
+}
+
+.stack {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: end;
+}
+
+/* Layout */
+
+.shell {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr) 19rem;
+  min-height: 100vh;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.5rem 1rem;
+  border-inline-end: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+.wordmark {
+  font-size: var(--step-2);
+  padding-inline: 0.5rem;
+}
+
+.nav-item {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  background: none;
+  border: none;
+  color: var(--ink);
+  font-weight: 400;
+  text-align: start;
+  padding: 0.4rem 0.5rem;
+}
+
+.nav-item:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.nav-item[aria-current="page"] {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 600;
+}
+
+.nav-meta {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  font-size: var(--step--1);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.flag {
+  background: var(--signal);
+  color: var(--signal-ink);
+  font-weight: 600;
+  min-width: 1.3rem;
+  text-align: center;
+  border-radius: 999px;
+  padding-inline: 0.35rem;
+  opacity: 1;
+}
+
+.signout {
+  margin-top: auto;
+  text-align: start;
+  padding-inline: 0.5rem;
+}
+
+.main {
+  padding: 2rem clamp(1rem, 3vw, 2.5rem) 4rem;
+  display: grid;
+  gap: 1.5rem;
+  align-content: start;
+}
+
+.project-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.project-head > div {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.lede {
+  font-size: var(--step-1);
+  max-width: 60ch;
+}
+
+/* Needs you: the single loud element. It only exists while a question is open. */
+
+.needs-you {
+  background: var(--signal);
+  color: var(--signal-ink);
+  border-radius: 10px;
+  padding: 1.25rem 1.5rem 1.5rem;
+  display: grid;
+  gap: 1rem;
+}
+
+.needs-you ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.ask {
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius);
+  padding: 1rem 1.1rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.ask-meta {
+  font-size: var(--step--1);
+  color: var(--muted);
+}
+
+.ask-body {
+  font-size: var(--step-1);
+  max-width: 62ch;
+  white-space: pre-wrap;
+}
+
+.ask-form {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 62ch;
+}
+
+.ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.ask-hint {
+  font-size: var(--step--1);
+  color: var(--muted);
+}
+
+/* Tabs */
+
+.tabs {
+  display: flex;
+  gap: 1.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs button {
+  background: none;
+  border: none;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+  padding: 0.4rem 0;
+  margin-bottom: -1px;
+}
+
+.tabs button[aria-selected="true"] {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+
+/* Lanes */
+
+.lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr));
+  gap: 2rem 1.5rem;
+  align-items: start;
+}
+
+.lane {
+  display: grid;
+  gap: 0.6rem;
+  align-content: start;
+}
+
+.lane h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.count {
+  font: 400 var(--step--1) var(--body);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lane-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+ol.lane-list {
+  counter-reset: position;
+}
+
+/* Queue position: only ready tasks are numbered, because only they have one. */
+ol.lane-list > li:not(.held) {
+  counter-increment: position;
+  display: grid;
+  grid-template-columns: 1.4rem minmax(0, 1fr);
+  align-items: start;
+}
+
+ol.lane-list > li:not(.held)::before {
+  content: counter(position);
+  font: 650 var(--step-1) / 1.9 var(--display);
+  color: var(--muted);
+}
+
+ol.lane-list > li.held {
+  padding-inline-start: 1.4rem;
+  opacity: 0.7;
+}
+
+.task {
+  width: 100%;
+  display: grid;
+  gap: 0.2rem;
+  text-align: start;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-inline-start: 4px solid var(--muted);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.7rem;
+  font-weight: 400;
+}
+
+.task:hover {
+  border-color: var(--ink);
+}
+
+.task-in_progress {
+  border-inline-start-color: var(--running);
+}
+.task-blocked {
+  border-inline-start-color: var(--signal);
+}
+.task-done {
+  border-inline-start-color: var(--done);
+}
+.task-cancelled .task-title {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.task-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.task-id {
+  color: var(--muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.6rem;
+  align-items: center;
+  font-size: var(--step--1);
+  color: var(--muted);
+}
+
+.pri {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pri-urgent,
+.pri-high {
+  color: var(--danger);
+}
+
+/* Lease bar: drains as the agent's claim approaches expiry. */
+.lease {
+  flex: 1 1 3rem;
+  max-width: 6rem;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.lease-fill {
+  display: block;
+  height: 100%;
+  background: var(--running);
+}
+
+.blank {
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  padding: 2rem;
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+  max-width: 34rem;
+}
+
+/* Panels */
+
+.panel {
+  display: grid;
+  gap: 1.25rem;
+  max-width: 46rem;
+}
+
+.thread {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.thread li {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: 0.8rem;
+}
+
+.thread li.to-owner {
+  border-inline-start-color: var(--signal);
+}
+
+.composer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.composer select {
+  width: auto;
+}
+
+.composer input {
+  flex: 1 1 14rem;
+  width: auto;
+}
+
+.composer .error {
+  flex-basis: 100%;
+}
+
+.notes {
+  display: grid;
+  gap: 1rem;
+}
+
+.note {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.tag {
+  background: var(--ink);
+  color: var(--paper);
+  font-size: var(--step--1);
+  padding: 0.05rem 0.45rem;
+  border-radius: 4px;
+}
+
+.add-note {
+  border-top: 1px solid var(--line);
+  padding-top: 1.25rem;
+}
+
+.add-note .row select {
+  width: auto;
+}
+
+.add-note .row input {
+  flex: 1;
+  width: auto;
+}
+
+/* Rail */
+
+.rail {
+  border-inline-start: 1px solid var(--line);
+  padding: 2rem 1.25rem;
+  display: grid;
+  gap: 2rem;
+  align-content: start;
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+.rail section {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.agents {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.agents li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.55rem;
+  align-items: start;
+}
+
+.agents strong,
+.agents .fine {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  margin-top: 0.45rem;
+  border: 2px solid var(--muted);
+}
+
+.online .dot {
+  background: var(--done);
+  border-color: var(--done);
+}
+
+.timeline {
+  display: grid;
+  gap: 0.6rem;
+  font-size: var(--step--1);
+}
+
+.timeline li {
+  display: grid;
+  grid-template-columns: 4.6rem minmax(0, 1fr);
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+/* Dialogs */
+
+dialog {
+  border: none;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 10px;
+  width: min(34rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  box-shadow: 0 24px 60px rgb(10 20 45 / 0.35);
+}
+
+dialog::backdrop {
+  background: rgb(10 20 45 / 0.45);
+}
+
+dialog.drawer {
+  margin: 0 0 0 auto;
+  height: 100vh;
+  max-height: 100vh;
+  width: min(40rem, 100vw);
+  border-radius: 0;
+}
+
+.modal-body {
+  padding: 1.5rem;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 1rem;
+}
+
+.drawer section {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.status {
+  border-inline-start: 4px solid var(--muted);
+  padding: 0.5rem 0.8rem;
+  background: var(--surface);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.status-in_progress {
+  border-inline-start-color: var(--running);
+}
+.status-blocked {
+  border-inline-start-color: var(--signal);
+  background: var(--signal-wash);
+}
+.status-done {
+  border-inline-start-color: var(--done);
+}
+
+.qa {
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 0.7rem 0.9rem;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.qa + .qa {
+  margin-top: 0.5rem;
+}
+
+.git {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+/* Sign in */
+
+.signin {
+  max-width: 26rem;
+  margin: 12vh auto;
+  padding: 0 1rem;
+  display: grid;
+  gap: 1rem;
+}
+
+/* Narrow screens: the rail drops below, the project list becomes a strip. */
+
+@media (max-width: 1100px) {
+  .shell {
+    grid-template-columns: 13rem minmax(0, 1fr);
+  }
+  .rail {
+    grid-column: 1 / -1;
+    position: static;
+    height: auto;
+    border-inline-start: none;
+    border-top: 1px solid var(--line);
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    position: static;
+    height: auto;
+    border-inline-end: none;
+    border-bottom: 1px solid var(--line);
+    padding: 1rem;
+  }
+  .signout {
+    margin-top: 0;
+  }
+  h1 {
+    font-size: var(--step-2);
+  }
+  dialog.drawer {
+    width: 100vw;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lease-fill {
+    transition: width 0.6s linear;
+  }
+  dialog.drawer[open] {
+    animation: slide-in 0.18s ease-out;
+  }
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(2rem);
+    opacity: 0;
+  }
+}

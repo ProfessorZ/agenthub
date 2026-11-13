@@ -1,0 +1,400 @@
+"""REST API consumed by the web board and by scripts."""
+
+import sqlite3
+from collections.abc import Iterator
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from pydantic import BaseModel
+
+from agenthub import db, views
+from agenthub.config import Settings
+from agenthub.models import (
+    Agent,
+    AgentKind,
+    Event,
+    Message,
+    Note,
+    NoteKind,
+    Priority,
+    Project,
+    ProjectStatus,
+    Question,
+    QuestionKind,
+    QuestionStatus,
+    Task,
+    TaskStatus,
+)
+from agenthub.store import agents, comms, events, notes, projects, tasks
+
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _settings(request: Request) -> Settings:
+    settings: Settings = request.app.state.settings
+    return settings
+
+
+def _conn(
+    request: Request, settings: Annotated[Settings, Depends(_settings)]
+) -> Iterator[sqlite3.Connection]:
+    """Give each request its own connection; writes run as one transaction.
+
+    An error raised by the endpoint propagates through this generator, so a
+    half-applied change is rolled back instead of being left on the board.
+    """
+    with db.connect(settings.db_path) as conn:
+        if request.method in _SAFE_METHODS:
+            yield conn
+            return
+        with db.transaction(conn):
+            yield conn
+
+
+def _actor(
+    settings: Annotated[Settings, Depends(_settings)],
+    x_agenthub_actor: Annotated[str | None, Header()] = None,
+) -> str:
+    """Name of whoever makes the request; the board's owner unless stated otherwise."""
+    return x_agenthub_actor or settings.owner
+
+
+def _now() -> datetime:
+    return db.utc_now()
+
+
+Conn = Annotated[sqlite3.Connection, Depends(_conn)]
+Actor = Annotated[str, Depends(_actor)]
+Now = Annotated[datetime, Depends(_now)]
+Config = Annotated[Settings, Depends(_settings)]
+
+router = APIRouter(prefix="/api")
+
+
+class ProjectIn(BaseModel):
+    """Fields for creating a project."""
+
+    name: str
+    description: str = ""
+    repo_url: str | None = None
+
+
+class ProjectPatch(BaseModel):
+    """Editable project fields; omitted ones are left alone."""
+
+    name: str | None = None
+    description: str | None = None
+    repo_url: str | None = None
+    status: ProjectStatus | None = None
+
+
+class TaskIn(BaseModel):
+    """Fields for queueing a task."""
+
+    project_id: str
+    title: str
+    description: str = ""
+    priority: Priority = Priority.NORMAL
+    assignee: str | None = None
+    depends_on: list[int] = []
+
+
+class TaskPatch(BaseModel):
+    """Editable task fields; omitted ones are left alone."""
+
+    title: str | None = None
+    description: str | None = None
+    priority: Priority | None = None
+    assignee: str | None = None
+    depends_on: list[int] | None = None
+    branch: str | None = None
+    pr_url: str | None = None
+    commit_sha: str | None = None
+
+
+class CompleteIn(BaseModel):
+    """Handoff recorded when a task is finished."""
+
+    handoff: str
+    branch: str | None = None
+    pr_url: str | None = None
+    commit_sha: str | None = None
+
+
+class ReleaseIn(BaseModel):
+    """Handoff recorded when a task goes back to the queue."""
+
+    handoff: str
+
+
+class QuestionIn(BaseModel):
+    """Fields for asking the human something."""
+
+    project_id: str
+    body: str
+    task_id: int | None = None
+    kind: QuestionKind = QuestionKind.QUESTION
+    blocking: bool = True
+
+
+class AnswerIn(BaseModel):
+    """The human's answer to a question."""
+
+    answer: str
+
+
+class MessageIn(BaseModel):
+    """Fields for sending a message."""
+
+    body: str
+    recipient: str | None = None
+    project_id: str | None = None
+    task_id: int | None = None
+
+
+class NoteIn(BaseModel):
+    """Fields for recording a note or decision."""
+
+    project_id: str
+    title: str
+    body: str = ""
+    kind: NoteKind = NoteKind.NOTE
+
+
+class NotePatch(BaseModel):
+    """Editable note fields; omitted ones are left alone."""
+
+    title: str | None = None
+    body: str | None = None
+
+
+def _is_owner(actor: str, settings: Settings) -> bool:
+    return actor == settings.owner
+
+
+def _touch_owner(conn: sqlite3.Connection, actor: str, settings: Settings, now: datetime) -> None:
+    # The owner never checks in like an agent does, so writes through the web
+    # board are what mark them as the human participant.
+    if _is_owner(actor, settings):
+        agents.touch(conn, actor, now, kind=AgentKind.HUMAN)
+
+
+@router.get("/health")
+def health() -> dict[str, str]:
+    """Liveness probe; the only endpoint that needs no token."""
+    return {"status": "ok"}
+
+
+@router.get("/me")
+def me(settings: Config) -> dict[str, str | int]:
+    """Tell the web board who it acts as and how long leases last."""
+    return {"owner": settings.owner, "lease_minutes": int(settings.lease.total_seconds() // 60)}
+
+
+@router.get("/projects")
+def list_projects(conn: Conn, include_archived: bool = False) -> list[Project]:
+    """List projects with their task counters."""
+    return projects.list_projects(conn, include_archived=include_archived)
+
+
+@router.post("/projects", status_code=201)
+def create_project(
+    body: ProjectIn, conn: Conn, actor: Actor, now: Now, settings: Config
+) -> Project:
+    """Create a project."""
+    _touch_owner(conn, actor, settings, now)
+    return projects.create_project(
+        conn,
+        name=body.name,
+        description=body.description,
+        repo_url=body.repo_url,
+        actor=actor,
+        now=now,
+    )
+
+
+@router.get("/projects/{project_id}")
+def get_project(project_id: str, conn: Conn) -> Project:
+    """Return one project."""
+    return projects.get_project(conn, project_id)
+
+
+@router.get("/projects/{project_id}/overview")
+def get_project_overview(project_id: str, conn: Conn, now: Now) -> views.ProjectOverview:
+    """Return a project with its notes, open work, open questions and activity."""
+    return views.project_overview(conn, project_id, now)
+
+
+@router.patch("/projects/{project_id}")
+def update_project(
+    project_id: str, body: ProjectPatch, conn: Conn, actor: Actor, now: Now
+) -> Project:
+    """Edit or archive a project."""
+    return projects.update_project(
+        conn, project_id=project_id, actor=actor, now=now, **body.model_dump()
+    )
+
+
+@router.get("/tasks")
+def list_tasks(
+    conn: Conn,
+    project_id: str | None = None,
+    status: Annotated[list[TaskStatus] | None, Query()] = None,
+) -> list[Task]:
+    """List tasks in queue order, optionally filtered by project and status."""
+    return tasks.list_tasks(conn, project_id=project_id, statuses=status)
+
+
+@router.post("/tasks", status_code=201)
+def create_task(body: TaskIn, conn: Conn, actor: Actor, now: Now, settings: Config) -> Task:
+    """Queue a task."""
+    _touch_owner(conn, actor, settings, now)
+    return tasks.create_task(conn, actor=actor, now=now, **body.model_dump())
+
+
+@router.get("/tasks/{task_id}")
+def get_task(task_id: int, conn: Conn) -> views.TaskDetail:
+    """Return a task with its questions, messages and history."""
+    return views.task_detail(conn, task_id)
+
+
+@router.patch("/tasks/{task_id}")
+def update_task(task_id: int, body: TaskPatch, conn: Conn, actor: Actor, now: Now) -> Task:
+    """Edit a task."""
+    return tasks.update_task(conn, task_id=task_id, actor=actor, now=now, **body.model_dump())
+
+
+@router.post("/tasks/{task_id}/claim")
+def claim_task(task_id: int, conn: Conn, actor: Actor, now: Now, settings: Config) -> Task:
+    """Claim one specific task for the acting participant."""
+    claimed = tasks.claim_task(conn, agent=actor, now=now, lease=settings.lease, task_id=task_id)
+    assert claimed is not None  # A specific task either is claimed or raises.
+    return claimed
+
+
+@router.post("/tasks/{task_id}/heartbeat")
+def heartbeat_task(task_id: int, conn: Conn, actor: Actor, now: Now, settings: Config) -> Task:
+    """Extend the lease on a task."""
+    return tasks.heartbeat_task(conn, task_id=task_id, actor=actor, now=now, lease=settings.lease)
+
+
+@router.post("/tasks/{task_id}/complete")
+def complete_task(
+    task_id: int, body: CompleteIn, conn: Conn, actor: Actor, now: Now, settings: Config
+) -> Task:
+    """Mark a task done; the owner may close a task held by anyone."""
+    return tasks.complete_task(
+        conn,
+        task_id=task_id,
+        actor=actor,
+        now=now,
+        force=_is_owner(actor, settings),
+        **body.model_dump(),
+    )
+
+
+@router.post("/tasks/{task_id}/release")
+def release_task(
+    task_id: int, body: ReleaseIn, conn: Conn, actor: Actor, now: Now, settings: Config
+) -> Task:
+    """Return a task to the queue; the owner may take it from anyone."""
+    return tasks.release_task(
+        conn,
+        task_id=task_id,
+        actor=actor,
+        handoff=body.handoff,
+        now=now,
+        force=_is_owner(actor, settings),
+    )
+
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel_task(task_id: int, conn: Conn, actor: Actor, now: Now) -> Task:
+    """Cancel a task."""
+    return tasks.cancel_task(conn, task_id=task_id, actor=actor, now=now)
+
+
+@router.post("/tasks/{task_id}/requeue")
+def requeue_task(task_id: int, conn: Conn, actor: Actor, now: Now) -> Task:
+    """Reopen a finished, cancelled or blocked task."""
+    return tasks.requeue_task(conn, task_id=task_id, actor=actor, now=now)
+
+
+@router.get("/questions")
+def list_questions(
+    conn: Conn, status: QuestionStatus | None = None, project_id: str | None = None
+) -> list[Question]:
+    """List questions, longest-waiting first."""
+    return comms.list_questions(conn, status=status, project_id=project_id)
+
+
+@router.post("/questions", status_code=201)
+def ask_question(body: QuestionIn, conn: Conn, actor: Actor, now: Now) -> Question:
+    """Ask the human owner a question or for approval."""
+    return comms.ask_question(conn, asked_by=actor, now=now, **body.model_dump())
+
+
+@router.post("/questions/{question_id}/answer")
+def answer_question(
+    question_id: int, body: AnswerIn, conn: Conn, actor: Actor, now: Now, settings: Config
+) -> Question:
+    """Answer a question and unblock the task that waited on it."""
+    _touch_owner(conn, actor, settings, now)
+    return comms.answer_question(
+        conn, question_id=question_id, answered_by=actor, answer=body.answer, now=now
+    )
+
+
+@router.get("/messages")
+def list_messages(
+    conn: Conn, project_id: str | None = None, task_id: int | None = None, limit: int = 100
+) -> list[Message]:
+    """List recent messages of a project or task in chronological order."""
+    return comms.list_messages(conn, project_id=project_id, task_id=task_id, limit=limit)
+
+
+@router.post("/messages", status_code=201)
+def send_message(body: MessageIn, conn: Conn, actor: Actor, now: Now, settings: Config) -> Message:
+    """Send a message to one participant, or broadcast it."""
+    _touch_owner(conn, actor, settings, now)
+    return comms.send_message(conn, sender=actor, now=now, **body.model_dump())
+
+
+@router.get("/notes")
+def list_notes(project_id: str, conn: Conn) -> list[Note]:
+    """List a project's notes and decisions."""
+    return notes.list_notes(conn, project_id=project_id)
+
+
+@router.post("/notes", status_code=201)
+def add_note(body: NoteIn, conn: Conn, actor: Actor, now: Now) -> Note:
+    """Record a note or decision."""
+    return notes.add_note(conn, author=actor, now=now, **body.model_dump())
+
+
+@router.patch("/notes/{note_id}")
+def update_note(note_id: int, body: NotePatch, conn: Conn, actor: Actor, now: Now) -> Note:
+    """Edit a note."""
+    return notes.update_note(conn, note_id=note_id, actor=actor, now=now, **body.model_dump())
+
+
+@router.delete("/notes/{note_id}", status_code=204)
+def delete_note(note_id: int, conn: Conn, actor: Actor, now: Now) -> Response:
+    """Delete a note."""
+    notes.delete_note(conn, note_id=note_id, actor=actor, now=now)
+    return Response(status_code=204)
+
+
+@router.get("/agents")
+def list_agents(conn: Conn, now: Now) -> list[Agent]:
+    """List known agents with their presence and current tasks."""
+    return agents.list_agents(conn, now=now)
+
+
+@router.get("/events")
+def list_events(
+    conn: Conn, project_id: str | None = None, task_id: int | None = None, limit: int = 100
+) -> list[Event]:
+    """Return the activity timeline, newest first."""
+    return events.list_events(conn, project_id=project_id, task_id=task_id, limit=limit)

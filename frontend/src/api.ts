@@ -1,0 +1,231 @@
+/** Typed client for the Agenthub REST API. Shapes mirror the server's models. */
+
+export type TaskStatus = "queued" | "in_progress" | "blocked" | "done" | "cancelled";
+export type Priority = "low" | "normal" | "high" | "urgent";
+export type NoteKind = "note" | "decision";
+export type QuestionKind = "question" | "approval";
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  repo_url: string | null;
+  status: "active" | "archived";
+  created_at: string;
+  task_counts: Record<TaskStatus, number>;
+  open_questions: number;
+}
+
+export interface Agent {
+  id: string;
+  kind: "claude" | "chatgpt" | "human" | "other";
+  description: string;
+  current_project_id: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  online: boolean;
+  current_task_ids: number[];
+}
+
+export interface Task {
+  id: number;
+  project_id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: Priority;
+  created_by: string;
+  assignee: string | null;
+  claimed_by: string | null;
+  lease_expires_at: string | null;
+  handoff: string | null;
+  branch: string | null;
+  pr_url: string | null;
+  commit_sha: string | null;
+  depends_on: number[];
+  blocked_by: number[];
+  ready: boolean;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface Message {
+  id: number;
+  project_id: string | null;
+  task_id: number | null;
+  sender: string;
+  recipient: string | null;
+  body: string;
+  created_at: string;
+}
+
+export interface Question {
+  id: number;
+  project_id: string;
+  task_id: number | null;
+  asked_by: string;
+  kind: QuestionKind;
+  body: string;
+  blocking: boolean;
+  status: "open" | "answered";
+  answer: string | null;
+  answered_by: string | null;
+  created_at: string;
+  answered_at: string | null;
+}
+
+export interface Note {
+  id: number;
+  project_id: string;
+  kind: NoteKind;
+  title: string;
+  body: string;
+  author: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BoardEvent {
+  id: number;
+  project_id: string | null;
+  task_id: number | null;
+  actor: string;
+  type: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface TaskDetail {
+  task: Task;
+  questions: Question[];
+  messages: Message[];
+  events: BoardEvent[];
+}
+
+export interface Me {
+  owner: string;
+  lease_minutes: number;
+}
+
+export interface NewTask {
+  project_id: string;
+  title: string;
+  description: string;
+  priority: Priority;
+  assignee: string | null;
+  depends_on: number[];
+}
+
+export interface TaskEdit {
+  title?: string;
+  description?: string;
+  priority?: Priority;
+  /** An empty string removes the reservation. */
+  assignee?: string;
+}
+
+/** A failed API call; `status` 401 means the access token was rejected. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+const query = (params: Record<string, string | number | null | undefined>): string => {
+  const entries = Object.entries(params).filter(([, value]) => value !== null && value !== undefined);
+  if (entries.length === 0) return "";
+  return `?${new URLSearchParams(entries.map(([key, value]) => [key, String(value)]))}`;
+};
+
+const errorMessage = async (response: Response): Promise<string> => {
+  try {
+    const body: unknown = await response.json();
+    if (typeof body === "object" && body !== null && "detail" in body) {
+      const { detail } = body as { detail: unknown };
+      if (typeof detail === "string") return detail;
+    }
+  } catch {
+    // Not JSON (for example a proxy error page); fall through to the status text.
+  }
+  return `The server answered ${response.status} ${response.statusText}.`;
+};
+
+/**
+ * Build an API client bound to one access token.
+ *
+ * @param token - The board's access token, sent as a bearer credential.
+ * @returns Functions for every endpoint the board uses.
+ */
+export const createApi = (token: string) => {
+  const request = async <T>(path: string, method = "GET", body?: unknown): Promise<T> => {
+    let response: Response;
+    try {
+      response = await fetch(path, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new ApiError(0, "Can't reach the Agenthub server. Check that it is running.");
+    }
+    if (!response.ok) throw new ApiError(response.status, await errorMessage(response));
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  };
+
+  return {
+    me: () => request<Me>("/api/me"),
+    projects: () => request<Project[]>("/api/projects"),
+    createProject: (project: { name: string; description: string; repo_url: string | null }) =>
+      request<Project>("/api/projects", "POST", project),
+    archiveProject: (id: string) =>
+      request<Project>(`/api/projects/${id}`, "PATCH", { status: "archived" }),
+
+    tasks: (projectId: string | null) =>
+      request<Task[]>(`/api/tasks${query({ project_id: projectId })}`),
+    task: (id: number) => request<TaskDetail>(`/api/tasks/${id}`),
+    createTask: (task: NewTask) => request<Task>("/api/tasks", "POST", task),
+    updateTask: (id: number, edit: TaskEdit) => request<Task>(`/api/tasks/${id}`, "PATCH", edit),
+    completeTask: (id: number, handoff: string) =>
+      request<Task>(`/api/tasks/${id}/complete`, "POST", { handoff }),
+    releaseTask: (id: number, handoff: string) =>
+      request<Task>(`/api/tasks/${id}/release`, "POST", { handoff }),
+    cancelTask: (id: number) => request<Task>(`/api/tasks/${id}/cancel`, "POST"),
+    requeueTask: (id: number) => request<Task>(`/api/tasks/${id}/requeue`, "POST"),
+
+    openQuestions: (projectId: string | null) =>
+      request<Question[]>(`/api/questions${query({ status: "open", project_id: projectId })}`),
+    answerQuestion: (id: number, answer: string) =>
+      request<Question>(`/api/questions/${id}/answer`, "POST", { answer }),
+
+    messages: (projectId: string | null) =>
+      request<Message[]>(`/api/messages${query({ project_id: projectId, limit: 200 })}`),
+    sendMessage: (message: {
+      body: string;
+      recipient: string | null;
+      project_id: string | null;
+      task_id: number | null;
+    }) => request<Message>("/api/messages", "POST", message),
+
+    notes: (projectId: string) => request<Note[]>(`/api/notes${query({ project_id: projectId })}`),
+    addNote: (note: { project_id: string; title: string; body: string; kind: NoteKind }) =>
+      request<Note>("/api/notes", "POST", note),
+    updateNote: (id: number, edit: { title: string; body: string }) =>
+      request<Note>(`/api/notes/${id}`, "PATCH", edit),
+    deleteNote: (id: number) => request<void>(`/api/notes/${id}`, "DELETE"),
+
+    agents: () => request<Agent[]>("/api/agents"),
+    events: (projectId: string | null) =>
+      request<BoardEvent[]>(`/api/events${query({ project_id: projectId, limit: 60 })}`),
+  };
+};
+
+export type Api = ReturnType<typeof createApi>;

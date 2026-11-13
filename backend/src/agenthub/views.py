@@ -1,0 +1,133 @@
+"""Composite read models used by both the web board and the MCP tools."""
+
+import sqlite3
+from datetime import datetime
+
+from pydantic import BaseModel
+
+from agenthub.models import (
+    Agent,
+    Event,
+    Message,
+    Note,
+    Project,
+    Question,
+    QuestionStatus,
+    Task,
+    TaskStatus,
+)
+from agenthub.store import agents, comms, events, notes, projects, tasks
+
+_OPEN_STATUSES = (TaskStatus.QUEUED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED)
+
+
+class TaskDetail(BaseModel):
+    """A task with its conversation and history."""
+
+    task: Task
+    questions: list[Question]
+    messages: list[Message]
+    events: list[Event]
+
+
+class ProjectOverview(BaseModel):
+    """Everything a fresh session needs to get oriented in a project."""
+
+    project: Project
+    notes: list[Note]
+    tasks: list[Task]
+    open_questions: list[Question]
+    agents: list[Agent]
+    recent_events: list[Event]
+
+
+class CheckIn(BaseModel):
+    """What an agent should know at the start of a session."""
+
+    agent: Agent
+    your_tasks: list[Task]
+    reserved_for_you: list[Task]
+    unread_messages: int
+    your_open_questions: list[Question]
+    projects: list[Project]
+
+
+def task_detail(conn: sqlite3.Connection, task_id: int) -> TaskDetail:
+    """Collect a task together with its questions, messages and timeline.
+
+    Args:
+        conn: Board database connection.
+        task_id: Task number.
+
+    Returns:
+        The task detail.
+
+    Raises:
+        NotFoundError: If the task does not exist.
+    """
+    return TaskDetail(
+        task=tasks.get_task(conn, task_id),
+        questions=comms.list_questions(conn, task_id=task_id),
+        messages=comms.list_messages(conn, task_id=task_id),
+        events=events.list_events(conn, task_id=task_id),
+    )
+
+
+def project_overview(conn: sqlite3.Connection, project_id: str, now: datetime) -> ProjectOverview:
+    """Collect a project's notes, open work, open questions and recent activity.
+
+    Args:
+        conn: Board database connection.
+        project_id: Project id (slug).
+        now: Reference time for agent presence.
+
+    Returns:
+        The project overview.
+
+    Raises:
+        NotFoundError: If the project does not exist.
+    """
+    project = projects.get_project(conn, project_id)
+    return ProjectOverview(
+        project=project,
+        notes=notes.list_notes(conn, project_id=project_id),
+        tasks=tasks.list_tasks(conn, project_id=project_id, statuses=_OPEN_STATUSES),
+        open_questions=comms.list_questions(
+            conn, project_id=project_id, status=QuestionStatus.OPEN
+        ),
+        agents=[
+            agent
+            for agent in agents.list_agents(conn, now=now)
+            if agent.current_project_id == project_id and agent.online
+        ],
+        recent_events=events.list_events(conn, project_id=project_id, limit=15),
+    )
+
+
+def check_in(conn: sqlite3.Connection, agent: Agent, now: datetime) -> CheckIn:
+    """Summarise the board from one agent's point of view.
+
+    Args:
+        conn: Board database connection.
+        agent: The agent checking in.
+        now: Time of the check-in.
+
+    Returns:
+        The agent's own work, mail and questions, plus the active projects.
+    """
+    unread = comms.read_inbox(conn, agent=agent.id, now=now, mark_read=False)
+    reserved = [
+        task
+        for task in tasks.list_tasks(conn, statuses=[TaskStatus.QUEUED])
+        if task.assignee == agent.id
+    ]
+    return CheckIn(
+        agent=agent,
+        your_tasks=tasks.list_tasks(conn, statuses=[TaskStatus.IN_PROGRESS], claimed_by=agent.id),
+        reserved_for_you=reserved,
+        unread_messages=len(unread),
+        your_open_questions=comms.list_questions(
+            conn, asked_by=agent.id, status=QuestionStatus.OPEN
+        ),
+        projects=projects.list_projects(conn),
+    )
