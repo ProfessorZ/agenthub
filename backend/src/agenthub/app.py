@@ -13,11 +13,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from agenthub import db
 from agenthub.api import router
-from agenthub.auth import require_token, validate_tokens
+from agenthub.auth import AgentResolver, require_token, validate_tokens
 from agenthub.config import Settings
 from agenthub.errors import BoardError, ConflictError, InvalidError, NotFoundError
 from agenthub.mcp_server import build_server
-from agenthub.store import tasks
+from agenthub.store import agent_tokens, tasks
 
 logger = logging.getLogger("agenthub")
 
@@ -49,6 +49,14 @@ def _transport_security(settings: Settings) -> TransportSecuritySettings:
             for scheme in ("http", "https")
         ],
     )
+
+
+def _agent_resolver(settings: Settings) -> AgentResolver:
+    def resolve(token: str) -> str | None:
+        with db.connect(settings.db_path, settings.busy_timeout_ms) as conn:
+            return agent_tokens.resolve(conn, token)
+
+    return resolve
 
 
 def _expire_leases(settings: Settings) -> None:
@@ -148,5 +156,7 @@ def create_app(settings: Settings) -> FastAPI:
         owner_token=settings.token,
         agent_token=settings.agent_token,
         url_key_auth=settings.url_key_auth,
+        resolve_agent=_agent_resolver(settings),
+        require_agent_tokens=settings.require_agent_tokens,
     )
     return app

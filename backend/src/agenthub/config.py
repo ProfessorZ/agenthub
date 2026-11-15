@@ -19,12 +19,14 @@ class Settings:
     Attributes:
         data_dir: Directory holding the database and the access tokens.
         token: Owner secret; opens the REST API, the web board and MCP.
-        agent_token: Agent secret; opens only the MCP endpoint.
+        agent_token: Shared agent secret; opens only the MCP endpoint.
         host: Interface to listen on.
         port: Port to listen on.
         lease: How long a task claim holds without a heartbeat.
         owner: Name used for the human acting through the web board.
-        url_key_auth: Also accept the agent token as a URL path segment.
+        url_key_auth: Also accept agent tokens as a URL path segment.
+        require_agent_tokens: Refuse the shared agent token; every agent then
+            needs a personal token.
         allowed_hosts: Extra hostnames the MCP endpoint answers to.
         ui_dir: Built web board to serve, if present.
         busy_timeout_ms: How long a request waits for another writer before failing.
@@ -38,6 +40,7 @@ class Settings:
     lease: timedelta = timedelta(minutes=30)
     owner: str = "owner"
     url_key_auth: bool = False
+    require_agent_tokens: bool = False
     allowed_hosts: tuple[str, ...] = ()
     ui_dir: Path | None = None
     busy_timeout_ms: int = 10_000
@@ -115,6 +118,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         lease=timedelta(minutes=int(source.get("AGENTHUB_LEASE_MINUTES", "30"))),
         owner=source.get("AGENTHUB_OWNER", "owner"),
         url_key_auth=_flag(source.get("AGENTHUB_URL_KEY_AUTH")),
+        require_agent_tokens=_flag(source.get("AGENTHUB_REQUIRE_AGENT_TOKENS")),
         allowed_hosts=hosts,
         ui_dir=ui_dir if ui_dir.is_dir() else None,
     )

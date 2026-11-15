@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError, createApi } from "./api";
 import type { Project } from "./api";
 import { Board } from "./components/Board";
+import { AgentTokensDialog } from "./components/AgentTokens";
 import { NewProjectDialog, NewTaskDialog } from "./components/Forms";
 import { NeedsYou } from "./components/NeedsYou";
 import { Messages, Notes, Rail } from "./components/Panels";
@@ -181,7 +182,7 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
   const [projectId, setProjectId] = useState<string | null>(projectFromHash);
   const [tab, setTab] = useState<Tab>("board");
   const [openTask, setOpenTask] = useState<number | null>(null);
-  const [dialog, setDialog] = useState<"task" | "project" | null>(null);
+  const [dialog, setDialog] = useState<"task" | "project" | "tokens" | null>(null);
 
   useEffect(() => {
     const onHash = () => setProjectId(projectFromHash());
@@ -312,7 +313,12 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
         )}
         {tab === "notes" && <Notes projectId={projectId} />}
       </main>
-      <Rail agents={agents.data ?? []} events={events.data ?? []} onOpenTask={setOpenTask} />
+      <Rail
+        agents={agents.data ?? []}
+        events={events.data ?? []}
+        onOpenTask={setOpenTask}
+        onManageTokens={() => setDialog("tokens")}
+      />
 
       {openTask !== null && (
         <TaskDrawer key={openTask} taskId={openTask} onClose={() => setOpenTask(null)} onOpenTask={setOpenTask} />
@@ -324,6 +330,7 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog === "tokens" && <AgentTokensDialog agents={agents.data ?? []} onClose={() => setDialog(null)} />}
       {dialog === "project" && <NewProjectDialog onClose={() => setDialog(null)} onCreated={select} />}
     </div>
   );

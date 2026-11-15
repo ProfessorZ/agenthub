@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from agenthub.db import from_iso, to_iso
 from agenthub.errors import InvalidError
 from agenthub.models import Agent, AgentKind, TaskStatus
+from agenthub.store.events import SYSTEM_ACTOR
 
 # An agent counts as online if it touched the board this recently. Coding
 # agents can think for minutes between tool calls, so the window is generous.
@@ -35,6 +36,24 @@ def clean_id(agent_id: str) -> str:
     if len(cleaned) > MAX_AGENT_ID_LENGTH:
         raise InvalidError(f"Agent name must be at most {MAX_AGENT_ID_LENGTH} characters.")
     return cleaned
+
+
+def check_not_reserved(agent_id: str, owner: str) -> None:
+    """Refuse the names that other agents trust without question.
+
+    Messages from the owner and from the board itself carry authority, so no
+    agent may speak, or hold a token, under either name.
+
+    Args:
+        agent_id: Name an agent wants to use.
+        owner: Name of the human owner.
+
+    Raises:
+        InvalidError: If the name is the owner's or the board's own.
+    """
+    name = agent_id.strip()
+    if name.casefold() in {owner.casefold(), SYSTEM_ACTOR}:
+        raise InvalidError(f"The name '{name}' is reserved. Use your own agent name.")
 
 
 def _agent(row: sqlite3.Row, task_ids: list[int], now: datetime, window: timedelta) -> Agent:

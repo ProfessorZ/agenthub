@@ -13,6 +13,7 @@ from agenthub.config import Settings
 from agenthub.models import (
     Agent,
     AgentKind,
+    AgentToken,
     Event,
     Message,
     Note,
@@ -26,7 +27,7 @@ from agenthub.models import (
     Task,
     TaskStatus,
 )
-from agenthub.store import agents, comms, events, notes, projects, tasks
+from agenthub.store import agent_tokens, agents, comms, events, notes, projects, tasks
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -176,6 +177,19 @@ class NotePatch(BaseModel):
 
     title: str | None = None
     body: str | None = None
+
+
+class AgentTokenIn(BaseModel):
+    """Request for a personal token."""
+
+    agent: str
+
+
+class IssuedToken(BaseModel):
+    """A freshly issued token; the only time the secret is ever sent."""
+
+    agent: str
+    token: str
 
 
 def _is_owner(actor: str, settings: Settings) -> bool:
@@ -403,6 +417,27 @@ def delete_note(note_id: int, conn: Conn, actor: Actor, now: Now) -> Response:
 def list_agents(conn: Conn, now: Now) -> list[Agent]:
     """List known agents with their presence and current tasks."""
     return agents.list_agents(conn, now=now)
+
+
+@router.get("/agent-tokens")
+def list_agent_tokens(conn: Conn) -> list[AgentToken]:
+    """List which agents hold a personal token. The tokens are not recoverable."""
+    return agent_tokens.list_tokens(conn)
+
+
+@router.post("/agent-tokens", status_code=201)
+def issue_agent_token(body: AgentTokenIn, conn: Conn, now: Now, settings: Config) -> IssuedToken:
+    """Issue a personal token for an agent, replacing any earlier one."""
+    agents.check_not_reserved(body.agent, settings.owner)
+    token = agent_tokens.issue(conn, body.agent, now=now)
+    return IssuedToken(agent=body.agent, token=token)
+
+
+@router.delete("/agent-tokens/{agent}", status_code=204)
+def revoke_agent_token(agent: str, conn: Conn) -> Response:
+    """Delete an agent's personal token."""
+    agent_tokens.revoke(conn, agent)
+    return Response(status_code=204)
 
 
 @router.get("/events")

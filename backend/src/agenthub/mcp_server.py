@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from agenthub import db, views
+from agenthub.auth import Role, current_caller
 from agenthub.config import Settings
 from agenthub.errors import BoardError, ConflictError, InvalidError
 from agenthub.models import (
@@ -26,7 +27,7 @@ from agenthub.models import (
     Task,
     TaskStatus,
 )
-from agenthub.store import agents, comms, events, notes, projects, tasks
+from agenthub.store import agent_tokens, agents, comms, events, notes, projects, tasks
 
 INSTRUCTIONS = """\
 Agenthub is a shared board for coding agents and their human owner. It tracks \
@@ -34,7 +35,8 @@ projects, a task queue, messages between agents, questions for the human, and \
 project notes.
 
 Identify yourself with the same `agent` name on every call, for example \
-"claude-code@laptop" or "codex@api-repo". Pick it once per session and keep it.
+"claude-code@laptop" or "codex@api-repo". Pick it once per session and keep it. \
+If a tool answers that your token belongs to a name, that name is yours: use it.
 
 Typical session:
 1. `check_in` to see your tasks, unread messages and the active projects.
@@ -83,8 +85,6 @@ def build_server(settings: Settings) -> MCPServer:
     """
     server = MCPServer(name="agenthub", instructions=INSTRUCTIONS)
 
-    reserved = {settings.owner.casefold(), events.SYSTEM_ACTOR}
-
     @contextmanager
     def board(agent: str | None = None, *, write: bool = True) -> Iterator[sqlite3.Connection]:
         """Open the board for one tool call made by `agent`, if it names one.
@@ -92,16 +92,31 @@ def build_server(settings: Settings) -> MCPServer:
         Writes take the write lock; reads use a snapshot so that listing
         tools keep answering while another agent is writing.
         """
+        caller = current_caller()
         try:
-            # The owner and the board itself are the two names other agents
-            # trust without question; an agent must not be able to speak as either.
-            if agent is not None and agent.strip().casefold() in reserved:
-                raise InvalidError(
-                    f"The name '{agent.strip()}' is reserved. Use your own agent name."
-                )
+            if agent is not None:
+                agents.check_not_reserved(agent, settings.owner)
+                # A personal token settles who is calling; the argument is
+                # only accepted when it agrees.
+                if caller.agent is not None and agent != caller.agent:
+                    raise InvalidError(
+                        f"Your token belongs to '{caller.agent}'. "
+                        f"Call this tool with agent='{caller.agent}'."
+                    )
             with db.connect(settings.db_path, settings.busy_timeout_ms) as conn:
                 scope = db.transaction(conn) if write else db.snapshot(conn)
                 with scope:
+                    # Otherwise anyone holding the shared token could still
+                    # speak as an agent that was given a token of its own.
+                    if (
+                        agent is not None
+                        and caller.role is Role.SHARED
+                        and agent_tokens.has_token(conn, agent)
+                    ):
+                        raise InvalidError(
+                            f"The name '{agent}' is protected by a personal token. "
+                            "Connect with that token, or use your own agent name."
+                        )
                     yield conn
         except BoardError as error:
             # ToolError is what lets the model read the reason; any other

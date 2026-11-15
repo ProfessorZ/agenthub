@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS agents (
     last_seen_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_tokens (
+    agent TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT NOT NULL REFERENCES projects(id),

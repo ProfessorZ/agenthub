@@ -103,6 +103,13 @@ class Agent(BaseModel):
     current_task_ids: list[int]
 
 
+class AgentToken(BaseModel):
+    """Record that an agent holds a personal token; never the token itself."""
+
+    agent: str
+    created_at: datetime
+
+
 class Task(BaseModel):
     """A unit of work in a project's queue."""
 

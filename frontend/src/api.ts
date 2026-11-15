@@ -27,6 +27,18 @@ export interface Agent {
   current_task_ids: number[];
 }
 
+/** An agent that holds a personal token. The token itself is never listed. */
+export interface AgentToken {
+  agent: string;
+  created_at: string;
+}
+
+/** A new personal token; the only response that ever carries the secret. */
+export interface IssuedToken {
+  agent: string;
+  token: string;
+}
+
 export interface Task {
   id: number;
   project_id: string;
@@ -251,6 +263,10 @@ export const createApi = (token: string) => {
     deleteNote: (id: number) => request<void>(`/api/notes/${id}`, "DELETE"),
 
     agents: () => request<Agent[]>("/api/agents"),
+    agentTokens: () => request<AgentToken[]>("/api/agent-tokens"),
+    issueAgentToken: (agent: string) => request<IssuedToken>("/api/agent-tokens", "POST", { agent }),
+    revokeAgentToken: (agent: string) =>
+      request<void>(`/api/agent-tokens/${encodeURIComponent(agent)}`, "DELETE"),
     events: (projectId: string | null) =>
       request<BoardEvent[]>(`/api/events${query({ project_id: projectId, limit: 60 })}`),
   };

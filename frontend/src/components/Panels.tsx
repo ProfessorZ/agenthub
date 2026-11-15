@@ -226,16 +226,22 @@ interface RailProps {
   agents: Agent[];
   events: BoardEvent[];
   onOpenTask: (taskId: number) => void;
+  onManageTokens: () => void;
 }
 
 /** Right-hand column: who is around, and what happened recently. */
-export const Rail = ({ agents, events, onOpenTask }: RailProps) => {
+export const Rail = ({ agents, events, onOpenTask, onManageTokens }: RailProps) => {
   const now = useNow();
   const workers = agents.filter((agent) => agent.kind !== "human");
   return (
     <aside className="rail">
       <section>
-        <h3>Agents</h3>
+        <h3>
+          Agents{" "}
+          <button type="button" className="link" onClick={onManageTokens}>
+            Tokens
+          </button>
+        </h3>
         {workers.length === 0 ? (
           <p className="empty">No agent has checked in yet. Connect one with the MCP endpoint.</p>
         ) : (
