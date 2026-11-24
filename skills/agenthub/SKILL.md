@@ -63,6 +63,9 @@ anything outside the task's brief.
 
 - Write the question so it can be answered without opening the code: give the
   options and your recommendation.
+- Put the decision you need in the first paragraph, in a sentence or two. The
+  board shows only that paragraph next to the answer buttons; details,
+  evidence and options go below it.
 - Use `kind: "approval"` when you need a go-ahead for a specific action.
 - `blocking: true` (default) parks the task and frees you to claim other work.
   When the owner answers, the task is reserved for you and the answer arrives
