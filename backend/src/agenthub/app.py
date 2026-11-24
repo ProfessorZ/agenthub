@@ -5,11 +5,13 @@ import logging
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agenthub import db
 from agenthub.api import router
@@ -25,6 +27,10 @@ logger = logging.getLogger("agenthub")
 # sweeps, so this only bounds how stale the web board can look.
 SWEEP_SECONDS = 30
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+# Vite names bundles after their content, so a bundle never changes in place;
+# the page that names them must be revalidated or it outlives its bundles.
+_IMMUTABLE = (b"cache-control", b"public, max-age=31536000, immutable")
+_REVALIDATE = (b"cache-control", b"no-cache")
 _STATUS_BY_ERROR: dict[type[BoardError], int] = {
     NotFoundError: 404,
     ConflictError: 409,
@@ -95,6 +101,34 @@ def _board_error(_: Request, error: Exception) -> JSONResponse:
     return JSONResponse(status_code=status, content={"detail": str(error)})
 
 
+def _board_files(directory: Path) -> ASGIApp:
+    """Serve the built board with a cache policy that survives rebuilds.
+
+    Without one, browsers guess how long to keep `index.html`. After an
+    upgrade a stale copy points at bundles that no longer exist and the board
+    loads blank until a hard refresh.
+
+    Args:
+        directory: The built board (Vite's `dist`).
+
+    Returns:
+        An ASGI app serving the files with explicit cache headers.
+    """
+    files = StaticFiles(directory=directory, html=True)
+
+    async def serve(scope: Scope, receive: Receive, send: Send) -> None:
+        policy = _IMMUTABLE if str(scope.get("path", "")).startswith("/assets/") else _REVALIDATE
+
+        async def send_with_policy(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), policy]}
+            await send(message)
+
+        await files(scope, receive, send_with_policy)
+
+    return serve
+
+
 def create_app(settings: Settings) -> FastAPI:
     """Build the server application.
 
@@ -150,7 +184,7 @@ def create_app(settings: Settings) -> FastAPI:
     # a mount would redirect POST /mcp to /mcp/, which MCP clients do not follow.
     app.router.routes.extend(mcp_app.routes)
     if settings.ui_dir is not None:
-        app.mount("/", StaticFiles(directory=settings.ui_dir, html=True), name="board")
+        app.mount("/", _board_files(settings.ui_dir), name="board")
     app.add_middleware(
         require_token,
         owner_token=settings.token,

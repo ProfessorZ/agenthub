@@ -183,6 +183,35 @@ class TestExposure:
         assert response.headers["cache-control"] == "no-store"
 
 
+class TestBoardFiles:
+    """The board page must never outlive the build it points at."""
+
+    @pytest.fixture
+    def board(self, tmp_path: Path) -> Iterator[TestClient]:
+        ui_dir = tmp_path / "ui"
+        (ui_dir / "assets").mkdir(parents=True)
+        (ui_dir / "index.html").write_text('<script src="/assets/app-abc123.js"></script>')
+        (ui_dir / "assets" / "app-abc123.js").write_text("console.log(1)")
+        with TestClient(create_app(_settings(tmp_path, ui_dir=ui_dir))) as test_client:
+            yield test_client
+
+    def test_page_is_revalidated_on_every_load(self, board):
+        # Act: a cached page would name a bundle the next build deleted.
+        response = board.get("/")
+
+        # Assert
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
+
+    def test_hashed_bundles_are_cached_for_good(self, board):
+        # Act: a new build gets a new name, so a bundle never changes in place.
+        response = board.get("/assets/app-abc123.js")
+
+        # Assert
+        assert response.status_code == 200
+        assert "immutable" in response.headers["cache-control"]
+
+
 class TestImpersonation:
     @pytest.mark.parametrize("name", ["owner", "system", " Owner "])
     def test_agent_cannot_act_under_a_reserved_name(self, client, name):
