@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Agent, BoardEvent, Message, Note, NoteKind } from "../api";
 import { ErrorText, REFRESH_MS, useAction, useApi, useNow } from "../hooks";
 import { timeAgo } from "../lib/format";
+import { Prose } from "./Prose";
 
 interface MessagesProps {
   messages: Message[];
@@ -47,7 +48,7 @@ export const Messages = ({ messages, agents, projectId, owner, onOpenTask }: Mes
                   </>
                 )}
               </p>
-              <p className="prose">{message.body}</p>
+              <Prose text={message.body} />
             </li>
           ))}
         </ul>
@@ -119,7 +120,7 @@ const NoteItem = ({ note }: { note: Note }) => {
       <h4>
         {note.kind === "decision" && <span className="tag">Decision</span>} {note.title}
       </h4>
-      <p className="prose">{note.body}</p>
+      <Prose text={note.body} />
       <p className="fine">
         {note.author}, {timeAgo(note.updated_at, now)}{" "}
         <button

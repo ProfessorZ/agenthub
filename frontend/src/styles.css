@@ -115,10 +115,67 @@ a {
   color: var(--muted);
 }
 
-.prose {
+.prose,
+.ask-body {
   max-width: 68ch;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+  display: grid;
+  gap: 0.5em;
+  justify-items: start;
+}
+
+.prose :is(p, ul, ol),
+.ask-body :is(p, ul, ol) {
+  margin: 0;
+}
+
+.prose :is(ul, ol),
+.ask-body :is(ul, ol) {
+  padding-inline-start: 1.25em;
+}
+
+/* Explicit, because lists that hold prose (messages, notes) reset theirs. */
+.prose ul,
+.ask-body ul {
+  list-style: disc;
+}
+
+.prose ol,
+.ask-body ol {
+  list-style: decimal;
+}
+
+.prose-toggle {
+  margin-inline-start: 0;
+}
+
+.prose :is(p, li),
+.ask-body :is(p, li) {
+  /* Agents align text with spaces; collapsing them would scramble it. */
+  white-space: pre-wrap;
+}
+
+.prose pre,
+.ask-body pre {
+  margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: var(--step--1);
+}
+
+.prose pre code,
+.ask-body pre code {
+  display: block;
+  padding: 0.6em 0.8em;
+  white-space: pre;
+}
+
+.clamped > :first-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  line-clamp: 5;
+  overflow: hidden;
 }
 
 .empty {
@@ -353,7 +410,8 @@ label > * {
   gap: 1rem;
 }
 
-.needs-you ul {
+/* Only the card list: a question's own bullets must survive. */
+.needs-you > ul {
   list-style: none;
   padding: 0;
   display: grid;
@@ -377,7 +435,20 @@ label > * {
 .ask-body {
   font-size: var(--step-1);
   max-width: 62ch;
-  white-space: pre-wrap;
+}
+
+/* The receipt for an answer: it names the question, since the card is gone. */
+.ask-sent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  padding: 0.6rem 0.9rem;
+  border-radius: var(--radius);
+  background: var(--signal-wash);
+  /* Not --signal-ink: in dark mode the wash is dark and that ink is too. */
+  color: var(--ink);
+  font-size: var(--step--1);
 }
 
 .ask-form {

@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Priority, Task, TaskDetail, TaskEdit } from "../api";
 import { ErrorText, Modal, REFRESH_MS, useAction, useApi, useNow } from "../hooks";
 import { STATUS_LABEL, isWebUrl, minutesLeft, timeAgo } from "../lib/format";
+import { Prose } from "./Prose";
 
 const PRIORITIES: Priority[] = ["low", "normal", "high", "urgent"];
 
@@ -191,7 +192,7 @@ const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: n
 
       <section>
         <h3>Brief</h3>
-        {task.description ? <p className="prose">{task.description}</p> : <p className="empty">No brief written.</p>}
+        {task.description ? <Prose text={task.description} /> : <p className="empty">No brief written.</p>}
         <p className="fine">
           Queued by {task.created_by} {timeAgo(task.created_at, now)}, {task.priority} priority.
         </p>
@@ -210,7 +211,7 @@ const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: n
       {task.handoff !== null && (
         <section>
           <h3>Handoff</h3>
-          <p className="prose">{task.handoff}</p>
+          <Prose text={task.handoff} />
           {(task.branch ?? task.pr_url ?? task.commit_sha) !== null && (
             <p className="fine git">
               {task.branch !== null && <code>{task.branch}</code>}
@@ -259,7 +260,7 @@ const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: n
                   <strong>{message.sender}</strong>
                   {message.recipient !== null && ` to ${message.recipient}`}, {timeAgo(message.created_at, now)}
                 </p>
-                <p className="prose">{message.body}</p>
+                <Prose text={message.body} />
               </li>
             ))}
           </ul>

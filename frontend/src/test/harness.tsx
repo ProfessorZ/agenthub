@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import type { RenderResult } from "@testing-library/react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import type { Api, Project, Question, Task, TaskDetail } from "../api";
 import { ApiProvider } from "../hooks";
@@ -27,11 +27,14 @@ export const fakeApi = (calls: Partial<Api>): Api =>
 export const renderWithApi = (ui: ReactElement, calls: Partial<Api> = {}): RenderResult => {
   // Retries would only delay the error states the tests want to see.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const api = fakeApi(calls);
+  // A wrapper rather than inline providers, so `rerender` keeps them too.
+  const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
-      <ApiProvider value={fakeApi(calls)}>{ui}</ApiProvider>
-    </QueryClientProvider>,
+      <ApiProvider value={api}>{children}</ApiProvider>
+    </QueryClientProvider>
   );
+  return render(ui, { wrapper });
 };
 
 export const aTask = (overrides: Partial<Task> = {}): Task => ({

@@ -98,6 +98,65 @@ describe("NeedsYou", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Question 1 is already answered.");
   });
 
+  it("keeps the answer buttons next to the gist of a long question", () => {
+    // Arrange
+    const body = "May I delete branch x?\n\nWhat I checked:\n- merged into main\n- no stashes\n\nRecovery: `git branch x abc`";
+
+    // Act
+    const { container } = renderWithApi(
+      <NeedsYou
+        questions={[aQuestion({ kind: "approval", body })]}
+        tasks={[]}
+        projects={[aProject()]}
+        onOpenTask={vi.fn()}
+      />,
+    );
+
+    // Assert: the details wait behind a toggle instead of pushing Approve off screen.
+    expect(container.textContent).toContain("May I delete branch x?");
+    expect(container.textContent).not.toContain("no stashes");
+    expect(screen.getByRole("button", { name: "Show the full question" })).toBeInTheDocument();
+  });
+
+  it("confirms which question the answer went to, even after the card is gone", async () => {
+    // Arrange
+    const question = aQuestion({ id: 3, kind: "approval", asked_by: "bot@repo", task_id: 8 });
+    const tasks = [aTask({ id: 8, title: "Remove the stale branch", status: "blocked" })];
+    const answerQuestion = vi.fn(() => answered(question));
+    const view = renderWithApi(
+      <NeedsYou questions={[question]} tasks={tasks} projects={[aProject()]} onOpenTask={vi.fn()} />,
+      { answerQuestion },
+    );
+
+    // Act
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    view.rerender(<NeedsYou questions={[]} tasks={tasks} projects={[aProject()]} onOpenTask={vi.fn()} />);
+
+    // Assert
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("bot@repo");
+    expect(status).toHaveTextContent("#8 Remove the stale branch");
+    expect(status).toHaveTextContent("Approved.");
+  });
+
+  it("lets the owner dismiss the confirmation", async () => {
+    // Arrange
+    const question = aQuestion({ kind: "approval" });
+    const answerQuestion = vi.fn(() => answered(question));
+    const view = renderWithApi(
+      <NeedsYou questions={[question]} tasks={[]} projects={[aProject()]} onOpenTask={vi.fn()} />,
+      { answerQuestion },
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    view.rerender(<NeedsYou questions={[]} tasks={[]} projects={[aProject()]} onOpenTask={vi.fn()} />);
+
+    // Act
+    await userEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+
+    // Assert
+    expect(view.container).toBeEmptyDOMElement();
+  });
+
   it("links to the parked task and says it is waiting", async () => {
     // Arrange
     const onOpenTask = vi.fn();
