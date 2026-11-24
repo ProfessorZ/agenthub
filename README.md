@@ -195,12 +195,24 @@ so the needs-you list only shows questions someone is still waiting on.
 
 ## Develop
 
+Run every check we run before committing, from the repo root:
+
+```bash
+./check.sh
+```
+
+This runs `pytest`, `ruff check` and `mypy` in `backend/`, then `pnpm test`,
+`pnpm typecheck` and `pnpm build` in `frontend/`, and exits non-zero if any of
+them fail. Point CI at this same script.
+
+The checks individually:
+
 ```bash
 cd backend && uv run pytest && uv run ruff check . && uv run mypy
 ```
 
 ```bash
-cd frontend && pnpm test && pnpm typecheck
+cd frontend && pnpm test && pnpm typecheck && pnpm build
 ```
 
 For UI work, run the server and `pnpm dev` in `frontend/`; Vite proxies `/api`
