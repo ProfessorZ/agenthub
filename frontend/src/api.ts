@@ -18,7 +18,7 @@ export interface Project {
 
 export interface Agent {
   id: string;
-  kind: "claude" | "chatgpt" | "human" | "other";
+  kind: "claude" | "codex" | "chatgpt" | "cursor" | "copilot" | "gemini" | "human" | "other";
   description: string;
   current_project_id: string | null;
   first_seen_at: string;
@@ -137,6 +137,7 @@ export interface TaskEdit {
   priority?: Priority;
   /** An empty string removes the reservation. */
   assignee?: string;
+  depends_on?: number[];
 }
 
 /** A failed API call; `status` 401 means the access token was rejected. */

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import type { Priority, Task, TaskDetail, TaskEdit } from "../api";
+import type { Priority, Question, Task, TaskDetail, TaskEdit } from "../api";
 import { ErrorText, Modal, REFRESH_MS, useAction, useApi, useNow } from "../hooks";
 import { STATUS_LABEL, isWebUrl, minutesLeft, timeAgo } from "../lib/format";
 import { Prose } from "./Prose";
@@ -10,6 +10,8 @@ const PRIORITIES: Priority[] = ["low", "normal", "high", "urgent"];
 
 interface TaskDrawerProps {
   taskId: number;
+  /** Open tasks on the board, used when editing prerequisite links. */
+  availableTasks?: Task[];
   onClose: () => void;
   onOpenTask: (taskId: number) => void;
 }
@@ -35,12 +37,31 @@ const statusLine = (task: Task, now: Date): string => {
   return "Taken off the board.";
 };
 
-const EditForm = ({ task, onDone }: { task: Task; onDone: () => void }) => {
+const sameIds = (left: number[], right: number[]): boolean => {
+  if (left.length !== right.length) return false;
+  const a = [...left].sort((x, y) => x - y);
+  const b = [...right].sort((x, y) => x - y);
+  return a.every((value, index) => value === b[index]);
+};
+
+const EditForm = ({
+  task,
+  availableTasks,
+  onDone,
+}: {
+  task: Task;
+  availableTasks: Task[];
+  onDone: () => void;
+}) => {
   const api = useApi();
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
   const [priority, setPriority] = useState<Priority>(task.priority);
   const [assignee, setAssignee] = useState(task.assignee ?? "");
+  const [dependsOn, setDependsOn] = useState<number[]>(task.depends_on);
+  const candidates = availableTasks.filter(
+    (candidate) => candidate.project_id === task.project_id && candidate.id !== task.id,
+  );
   const save = useAction(() => {
     // Send only what was changed here. The task keeps moving while the form
     // is open, and resending untouched fields would undo, for example, a
@@ -50,6 +71,7 @@ const EditForm = ({ task, onDone }: { task: Task; onDone: () => void }) => {
     if (description !== task.description) edit.description = description;
     if (priority !== task.priority) edit.priority = priority;
     if (assignee.trim() !== (task.assignee ?? "")) edit.assignee = assignee.trim();
+    if (!sameIds(dependsOn, task.depends_on)) edit.depends_on = dependsOn;
     return Object.keys(edit).length === 0 ? Promise.resolve() : api.updateTask(task.id, edit);
   }, onDone);
   return (
@@ -86,6 +108,25 @@ const EditForm = ({ task, onDone }: { task: Task; onDone: () => void }) => {
           />
         </label>
       </div>
+      {candidates.length > 0 && (
+        <label>
+          Start only after
+          <select
+            multiple
+            size={Math.min(4, candidates.length)}
+            value={dependsOn.map(String)}
+            onChange={(event) =>
+              setDependsOn([...event.target.selectedOptions].map((option) => Number(option.value)))
+            }
+          >
+            {candidates.map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                #{candidate.id} {candidate.title}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <div className="row">
         <button type="submit" disabled={save.pending}>
           Save changes
@@ -178,11 +219,71 @@ const Composer = ({ task }: { task: Task }) => {
   );
 };
 
-const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: number) => void }) => {
+const InlineAnswerForm = ({ question }: { question: Question }) => {
+  const api = useApi();
+  const [answer, setAnswer] = useState("");
+  const send = useAction(
+    (text: string) => api.answerQuestion(question.id, text),
+    () => setAnswer(""),
+  );
+  const isApproval = question.kind === "approval";
+  const verdict = (word: string) => send.run(answer.trim() ? `${word}. ${answer.trim()}` : `${word}.`);
+
+  return (
+    <form
+      className="qa-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (answer.trim()) send.run(answer.trim());
+      }}
+    >
+      <p className="fine">Not answered yet.</p>
+      <textarea
+        aria-label={`Answer question #${question.id} from ${question.asked_by}`}
+        placeholder={isApproval ? "Add a note (optional)" : "Type your answer"}
+        rows={2}
+        value={answer}
+        onChange={(event) => setAnswer(event.target.value)}
+      />
+      <div className="row">
+        {isApproval ? (
+          <>
+            <button type="button" disabled={send.pending} onClick={() => verdict("Approved")}>
+              Approve
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={send.pending}
+              onClick={() => verdict("Declined")}
+            >
+              Decline
+            </button>
+          </>
+        ) : (
+          <button type="submit" disabled={send.pending || !answer.trim()}>
+            Send answer
+          </button>
+        )}
+      </div>
+      <ErrorText message={send.error} />
+    </form>
+  );
+};
+
+const Detail = ({
+  detail,
+  availableTasks,
+  onOpenTask,
+}: {
+  detail: TaskDetail;
+  availableTasks: Task[];
+  onOpenTask: (id: number) => void;
+}) => {
   const now = useNow();
   const [editing, setEditing] = useState(false);
   const { task, questions, messages, events } = detail;
-  if (editing) return <EditForm task={task} onDone={() => setEditing(false)} />;
+  if (editing) return <EditForm task={task} availableTasks={availableTasks} onDone={() => setEditing(false)} />;
   return (
     <div className="stack">
       <p className={`status status-${task.status}`}>
@@ -242,7 +343,7 @@ const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: n
                 ) : question.status === "withdrawn" ? (
                   <p className="fine">Withdrawn: the task was cancelled, closed or requeued first.</p>
                 ) : (
-                  <p className="fine">Not answered yet. Answer it at the top of the board.</p>
+                  <InlineAnswerForm question={question} />
                 )}
               </li>
             ))}
@@ -286,7 +387,7 @@ const Detail = ({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: n
 };
 
 /** Side panel with everything about one task and the owner's controls over it. */
-export const TaskDrawer = ({ taskId, onClose, onOpenTask }: TaskDrawerProps) => {
+export const TaskDrawer = ({ taskId, availableTasks = [], onClose, onOpenTask }: TaskDrawerProps) => {
   const api = useApi();
   const detail = useQuery({
     queryKey: ["task", taskId],
@@ -297,7 +398,9 @@ export const TaskDrawer = ({ taskId, onClose, onOpenTask }: TaskDrawerProps) => 
   return (
     <Modal title={title} onClose={onClose} variant="drawer">
       {detail.isError && <ErrorText message={detail.error.message} />}
-      {detail.data !== undefined && <Detail detail={detail.data} onOpenTask={onOpenTask} />}
+      {detail.data !== undefined && (
+        <Detail detail={detail.data} availableTasks={availableTasks} onOpenTask={onOpenTask} />
+      )}
     </Modal>
   );
 };

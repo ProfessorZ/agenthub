@@ -218,7 +218,11 @@ export const Notes = ({ projectId }: { projectId: string | null }) => {
 
 const KIND_LABEL: Record<Agent["kind"], string> = {
   claude: "Claude",
+  codex: "Codex",
   chatgpt: "ChatGPT",
+  cursor: "Cursor",
+  copilot: "Copilot",
+  gemini: "Gemini",
   human: "You",
   other: "Agent",
 };

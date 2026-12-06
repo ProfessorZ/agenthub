@@ -9,7 +9,8 @@ import { NewProjectDialog, NewTaskDialog } from "./components/Forms";
 import { NeedsYou } from "./components/NeedsYou";
 import { Messages, Notes, Rail } from "./components/Panels";
 import { TaskDrawer } from "./components/TaskDrawer";
-import { ApiProvider, ErrorText, REFRESH_MS, useAction, useApi } from "./hooks";
+import { ApiProvider, ErrorText, REFRESH_MS, useAction, useApi, useQuestionAlerts } from "./hooks";
+import type { AlertControls } from "./hooks";
 
 const TOKEN_KEY = "agenthub.token";
 const TOKEN_FRAGMENT = "#token=";
@@ -75,12 +76,13 @@ const SignIn = ({ onToken, rejected }: { onToken: (token: string) => void; rejec
 interface SidebarProps {
   projects: Project[];
   selected: string | null;
+  alerts: AlertControls;
   onSelect: (projectId: string | null) => void;
   onNewProject: () => void;
   onSignOut: () => void;
 }
 
-const Sidebar = ({ projects, selected, onSelect, onNewProject, onSignOut }: SidebarProps) => (
+const Sidebar = ({ projects, selected, alerts, onSelect, onNewProject, onSignOut }: SidebarProps) => (
   <nav className="sidebar" aria-label="Projects">
     <p className="wordmark">Agenthub</p>
     <ul className="plain">
@@ -124,9 +126,26 @@ const Sidebar = ({ projects, selected, onSelect, onNewProject, onSignOut }: Side
     <button type="button" className="secondary" onClick={onNewProject}>
       Add project
     </button>
-    <button type="button" className="quiet signout" onClick={onSignOut}>
-      Sign out
-    </button>
+    <div className="sidebar-foot">
+      {alerts.supported && (
+        <button
+          type="button"
+          className="quiet alerts-toggle"
+          aria-pressed={alerts.enabled}
+          disabled={alerts.denied}
+          onClick={() => void alerts.toggle()}
+        >
+          {alerts.denied
+            ? "Desktop alerts blocked"
+            : alerts.enabled
+              ? "Desktop alerts: On"
+              : "Desktop alerts: Off"}
+        </button>
+      )}
+      <button type="button" className="quiet signout" onClick={onSignOut}>
+        Sign out
+      </button>
+    </div>
   </nav>
 );
 
@@ -209,8 +228,8 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
     ...live,
   });
   const questions = useQuery({
-    queryKey: ["questions", projectId],
-    queryFn: () => api.openQuestions(projectId),
+    queryKey: ["questions", "all"],
+    queryFn: () => api.openQuestions(null),
     ...live,
   });
   const messages = useQuery({
@@ -246,6 +265,10 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
   const project = projectList.find((candidate) => candidate.id === projectId) ?? null;
   const openList = openTasks.data ?? [];
   const taskList = [...openList, ...(finishedTasks.data ?? [])];
+  const allQuestions = questions.data ?? [];
+  const visibleQuestions =
+    projectId === null ? allQuestions : allQuestions.filter((item) => item.project_id === projectId);
+  const alerts = useQuestionAlerts(questions.data, project?.name ?? null);
   const finishedTotal = (project === null ? projectList : [project]).reduce(
     (total, each) => total + each.task_counts.done + each.task_counts.cancelled,
     0,
@@ -258,6 +281,7 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
       <Sidebar
         projects={projectList}
         selected={projectId}
+        alerts={alerts}
         onSelect={select}
         onNewProject={() => setDialog("project")}
         onSignOut={onSignOut}
@@ -266,7 +290,7 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
         {failure !== null && <ErrorText message={failure.message} />}
         <ProjectHeader project={project} onNewTask={newTask} onArchived={() => select(null)} />
         <NeedsYou
-          questions={questions.data ?? []}
+          questions={visibleQuestions}
           tasks={taskList}
           projects={projectList}
           onOpenTask={setOpenTask}
@@ -321,7 +345,13 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
       />
 
       {openTask !== null && (
-        <TaskDrawer key={openTask} taskId={openTask} onClose={() => setOpenTask(null)} onOpenTask={setOpenTask} />
+        <TaskDrawer
+          key={openTask}
+          taskId={openTask}
+          availableTasks={openList}
+          onClose={() => setOpenTask(null)}
+          onOpenTask={setOpenTask}
+        />
       )}
       {dialog === "task" && (
         <NewTaskDialog

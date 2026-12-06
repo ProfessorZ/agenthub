@@ -102,4 +102,30 @@ describe("AgentTokensDialog", () => {
     // Assert
     expect(await screen.findByRole("alert")).toHaveTextContent("The name 'owner' is reserved.");
   });
+
+  it("shows tabbed client setup snippets with keyboard navigation and clipboard copy", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    dialog({ issueAgentToken: (agent) => Promise.resolve({ agent, token: "tok-999" }) });
+    await user.type(screen.getByLabelText("Agent name"), "cursor@laptop");
+    await user.click(screen.getByRole("button", { name: "Issue token" }));
+
+    // Act: switch from Claude Code to Cursor using ArrowRight
+    const claudeTab = await screen.findByRole("tab", { name: "Claude Code" });
+    expect(claudeTab).toHaveAttribute("aria-selected", "true");
+    claudeTab.focus();
+    await user.keyboard("{ArrowRight}");
+
+    // Assert
+    const cursorTab = screen.getByRole("tab", { name: "Cursor" });
+    expect(cursorTab).toHaveAttribute("aria-selected", "true");
+    expect(cursorTab).toHaveFocus();
+    const panel = screen.getByRole("tabpanel", { name: "Cursor" });
+    expect(panel).toHaveTextContent("mcpServers");
+    expect(panel).toHaveTextContent("Bearer tok-999");
+
+    // Act: copy the Cursor snippet
+    await user.click(screen.getByRole("button", { name: "Copy snippet for Cursor" }));
+    expect(await navigator.clipboard.readText()).toContain('"mcpServers"');
+  });
 });

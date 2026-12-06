@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Api, TaskDetail } from "../api";
 import { ApiError } from "../api";
-import { aDetail, aQuestion, renderWithApi } from "../test/harness";
+import { aDetail, aQuestion, aTask, renderWithApi } from "../test/harness";
 import { TaskDrawer } from "./TaskDrawer";
 
 const drawer = (detail: TaskDetail, calls: Partial<Api> = {}) => {
@@ -196,5 +196,44 @@ describe("TaskDrawer", () => {
     expect(onOpenTask).toHaveBeenCalledWith(2);
     expect(onClose).toHaveBeenCalledOnce();
     expect(screen.getByText(/Held until #2 is done\./)).toBeInTheDocument();
+  });
+
+  it("lets the owner answer an open question directly inside the drawer", async () => {
+    // Arrange
+    const answerQuestion = vi.fn(() => Promise.resolve(aQuestion({ id: 9, status: "answered", answer: "Use UTC" })));
+    drawer(
+      aDetail(
+        { id: 5, status: "blocked" },
+        { questions: [aQuestion({ id: 9, task_id: 5, asked_by: "alice", body: "UTC or local?" })] },
+      ),
+      { answerQuestion },
+    );
+
+    // Act
+    const input = await screen.findByLabelText("Answer question #9 from alice");
+    await userEvent.type(input, "Use UTC");
+    await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+
+    // Assert
+    expect(answerQuestion).toHaveBeenCalledWith(9, "Use UTC");
+  });
+
+  it("lets the owner edit prerequisite dependencies when open tasks are provided", async () => {
+    // Arrange
+    const detail = aDetail({ id: 5, project_id: "demo", depends_on: [] });
+    const prereq = aTask({ id: 2, project_id: "demo", title: "Setup schema" });
+    const updateTask = vi.fn(() => Promise.resolve(detail.task));
+    renderWithApi(
+      <TaskDrawer taskId={5} availableTasks={[prereq, detail.task]} onClose={vi.fn()} onOpenTask={vi.fn()} />,
+      { task: () => Promise.resolve(detail), updateTask },
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+
+    // Act
+    await userEvent.selectOptions(screen.getByLabelText("Start only after"), ["2"]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    // Assert
+    expect(updateTask).toHaveBeenCalledWith(5, { depends_on: [2] });
   });
 });

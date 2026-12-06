@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import type { Api } from "./api";
+import type { Api, Question } from "./api";
 
 const ApiContext = createContext<Api | null>(null);
 
@@ -115,3 +115,105 @@ export const ErrorText = ({ message }: { message: string | null }) =>
       {message}
     </p>
   );
+
+const ALERTS_KEY = "agenthub.alerts";
+
+const hasNotificationApi = (): boolean => typeof window !== "undefined" && "Notification" in window;
+
+const previewLine = (text: string, max = 120): string => {
+  const flat = text.trim().replace(/\s+/g, " ");
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+};
+
+export interface AlertControls {
+  supported: boolean;
+  enabled: boolean;
+  denied: boolean;
+  toggle: () => Promise<void>;
+}
+
+/**
+ * Sync the browser tab title with open question counts and optionally fire
+ * desktop notifications when new questions arrive.
+ */
+export const useQuestionAlerts = (
+  questions: Question[] | undefined,
+  projectName: string | null,
+): AlertControls => {
+  const supported = hasNotificationApi();
+  const [permission, setPermission] = useState<NotificationPermission>(() =>
+    supported ? window.Notification.permission : "default",
+  );
+  const [optedIn, setOptedIn] = useState<boolean>(() => {
+    if (!supported) return false;
+    return window.localStorage.getItem(ALERTS_KEY) === "on";
+  });
+  const seenIds = useRef<Set<number> | null>(null);
+
+  const count = questions?.length ?? 0;
+
+  useEffect(() => {
+    const base = projectName ? `${projectName} | Agenthub` : "Agenthub";
+    document.title = count > 0 ? `(${count}) ${base}` : base;
+    return () => {
+      document.title = "Agenthub";
+    };
+  }, [count, projectName]);
+
+  const enabled = supported && optedIn && permission === "granted";
+
+  useEffect(() => {
+    if (questions === undefined) return;
+    if (seenIds.current === null) {
+      // Snapshot already-open questions on first load so refreshing never spams alerts.
+      seenIds.current = new Set(questions.map((item) => item.id));
+      return;
+    }
+    const fresh = questions.filter((item) => !seenIds.current?.has(item.id));
+    for (const item of questions) seenIds.current.add(item.id);
+
+    if (!enabled || fresh.length === 0) return;
+    for (const question of fresh) {
+      const heading =
+        question.kind === "approval"
+          ? `${question.asked_by} asks for approval`
+          : `${question.asked_by} has a question`;
+      const notification = new window.Notification(heading, {
+        body: previewLine(question.body),
+        tag: `agenthub-question-${question.id}`,
+      });
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+      };
+    }
+  }, [questions, enabled]);
+
+  const toggle = async () => {
+    if (!supported) return;
+    if (enabled) {
+      window.localStorage.setItem(ALERTS_KEY, "off");
+      setOptedIn(false);
+      return;
+    }
+    let current = window.Notification.permission;
+    if (current === "default") {
+      current = await window.Notification.requestPermission();
+      setPermission(current);
+    }
+    if (current === "granted") {
+      window.localStorage.setItem(ALERTS_KEY, "on");
+      setOptedIn(true);
+    } else {
+      window.localStorage.setItem(ALERTS_KEY, "off");
+      setOptedIn(false);
+    }
+  };
+
+  return {
+    supported,
+    enabled,
+    denied: supported && permission === "denied",
+    toggle,
+  };
+};

@@ -1,26 +1,63 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 
 import type { Agent, AgentToken, IssuedToken } from "../api";
 import { ErrorText, Modal, useAction, useApi, useNow } from "../hooks";
 import { timeAgo } from "../lib/format";
+import { buildClientSnippets } from "../lib/snippets";
+import type { ClientId } from "../lib/snippets";
 
 interface IssuedProps {
   issued: IssuedToken;
 }
 
-/** The one and only display of a new token; the server keeps just a hash. */
+/** The one and only display of a new token, paired with copy-ready client setup snippets. */
 const Issued = ({ issued }: IssuedProps) => {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
+  const baseId = useId();
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState<ClientId | null>(null);
+  const [selectedClient, setSelectedClient] = useState<ClientId>("claude-code");
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const origin =
+    typeof window !== "undefined" && window.location.origin && window.location.origin !== "null"
+      ? window.location.origin
+      : "http://127.0.0.1:8787";
+
+  const snippets = useMemo(
+    () => buildClientSnippets(origin, issued.agent, issued.token),
+    [origin, issued.agent, issued.token],
+  );
+
+  const copyToken = async () => {
     try {
       await navigator.clipboard.writeText(issued.token);
-      setCopied(true);
+      setCopiedToken(true);
     } catch {
       // Clipboard access can be denied; the token stays selectable by hand.
-      setCopied(false);
+      setCopiedToken(false);
     }
   };
+
+  const copySnippet = async (id: ClientId, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedSnippet(id);
+    } catch {
+      setCopiedSnippet(null);
+    }
+  };
+
+  const selectIndex = (index: number, { focus }: { focus: boolean }) => {
+    const wrapped = (index + snippets.length) % snippets.length;
+    const next = snippets[wrapped];
+    if (next === undefined) return;
+    setSelectedClient(next.id);
+    const button = tabRefs.current[wrapped];
+    if (focus) button?.focus();
+    button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  };
+
   return (
     <div className="issued" role="status">
       <p>
@@ -28,13 +65,87 @@ const Issued = ({ issued }: IssuedProps) => {
       </p>
       <div className="row">
         <code className="secret">{issued.token}</code>
-        <button type="button" className="secondary" onClick={() => void copy()}>
-          {copied ? "Copied" : "Copy token"}
+        <button type="button" className="secondary" onClick={() => void copyToken()}>
+          {copiedToken ? "Copied" : "Copy token"}
         </button>
       </div>
       <p className="fine">
         Give it to the agent as the bearer token for the MCP endpoint. It can then only act as {issued.agent}.
       </p>
+
+      <div className="snippet-picker">
+        <div
+          role="tablist"
+          aria-label="Client setup snippets"
+          className="snippet-tabs"
+          onKeyDown={(event) => {
+            const current = snippets.findIndex((item) => item.id === selectedClient);
+            if (current === -1) return;
+            if (event.key === "ArrowRight") {
+              event.preventDefault();
+              selectIndex(current + 1, { focus: true });
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              selectIndex(current - 1, { focus: true });
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              selectIndex(0, { focus: true });
+            } else if (event.key === "End") {
+              event.preventDefault();
+              selectIndex(snippets.length - 1, { focus: true });
+            }
+          }}
+        >
+          {snippets.map((snippet, index) => {
+            const isSelected = snippet.id === selectedClient;
+            return (
+              <button
+                key={snippet.id}
+                ref={(node) => {
+                  tabRefs.current[index] = node;
+                }}
+                type="button"
+                role="tab"
+                id={`${baseId}-${snippet.id}`}
+                aria-selected={isSelected}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => selectIndex(index, { focus: false })}
+              >
+                {snippet.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {snippets.map((snippet) => {
+          const isSelected = snippet.id === selectedClient;
+          return (
+            <div
+              key={snippet.id}
+              role="tabpanel"
+              aria-labelledby={`${baseId}-${snippet.id}`}
+              hidden={!isSelected}
+            >
+              <div className="snippet-box">
+                <div className="snippet-head">
+                  <span className="fine">{snippet.target}</span>
+                  <button
+                    type="button"
+                    className="secondary snippet-copy"
+                    aria-label={`Copy snippet for ${snippet.label}`}
+                    onClick={() => void copySnippet(snippet.id, snippet.code)}
+                  >
+                    {copiedSnippet === snippet.id ? "Copied snippet" : "Copy snippet"}
+                  </button>
+                </div>
+                <pre className="snippet-code">
+                  <code>{snippet.code}</code>
+                </pre>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 };
