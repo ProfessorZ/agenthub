@@ -20,6 +20,7 @@ from agenthub.config import Settings
 from agenthub.errors import BoardError, ConflictError, InvalidError, NotFoundError
 from agenthub.mcp_server import build_server
 from agenthub.store import agent_tokens, tasks
+from agenthub.webhooks import Notifier
 
 logger = logging.getLogger("agenthub")
 
@@ -65,7 +66,7 @@ def _agent_resolver(settings: Settings) -> AgentResolver:
     return resolve
 
 
-def _expire_leases(settings: Settings) -> None:
+def _expire_leases(settings: Settings, notifier: Notifier | None = None) -> None:
     with (
         db.connect(settings.db_path, settings.busy_timeout_ms) as conn,
         db.transaction(conn),
@@ -73,13 +74,15 @@ def _expire_leases(settings: Settings) -> None:
         expired = tasks.expire_leases(conn, now=db.utc_now())
     if expired:
         logger.info("Requeued tasks with expired leases: %s", expired)
+        if notifier is not None:
+            notifier.leases_expired(expired)
 
 
-async def _sweep_forever(settings: Settings) -> None:
+async def _sweep_forever(settings: Settings, notifier: Notifier) -> None:
     while True:
         await asyncio.sleep(SWEEP_SECONDS)
         try:
-            await asyncio.to_thread(_expire_leases, settings)
+            await asyncio.to_thread(_expire_leases, settings, notifier)
         except Exception:
             # A failed sweep must not end the loop; the next pass retries.
             logger.exception("Lease sweep failed")
@@ -129,11 +132,12 @@ def _board_files(directory: Path) -> ASGIApp:
     return serve
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, *, notifier: Notifier | None = None) -> FastAPI:
     """Build the server application.
 
     Args:
         settings: Runtime settings.
+        notifier: Optional webhook notifier; defaults to ``Notifier.from_settings(settings)``.
 
     Returns:
         The ASGI application serving ``/api``, ``/mcp`` and the web board.
@@ -141,11 +145,12 @@ def create_app(settings: Settings) -> FastAPI:
     # Checked here because Starlette builds middleware lazily: a bad token
     # pair must stop the server from starting, not fail the first request.
     validate_tokens(settings.token, settings.agent_token)
+    active_notifier = notifier if notifier is not None else Notifier.from_settings(settings)
     db.make_private(settings.db_path)
     with db.connect(settings.db_path) as conn:
         db.migrate(conn)
 
-    mcp_server = build_server(settings)
+    mcp_server = build_server(settings, notifier=active_notifier)
     # Stateless JSON responses keep the endpoint usable behind plain reverse
     # proxies and tunnels: no sticky sessions, no long-lived event streams.
     mcp_app = mcp_server.streamable_http_app(
@@ -157,7 +162,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        sweeper = asyncio.create_task(_sweep_forever(settings))
+        sweeper = asyncio.create_task(_sweep_forever(settings, active_notifier))
         try:
             async with mcp_server.session_manager.run():
                 yield
@@ -170,13 +175,14 @@ def create_app(settings: Settings) -> FastAPI:
     # every endpoint to anyone who can reach the server, so they are off.
     app = FastAPI(
         title="Agenthub",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
     )
     app.state.settings = settings
+    app.state.notifier = active_notifier
     app.add_exception_handler(BoardError, _board_error)
     app.add_exception_handler(sqlite3.OperationalError, _database_error)
     app.include_router(router)

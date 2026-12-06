@@ -1,11 +1,19 @@
 [project]
 name = "agenthub"
-version = "0.1.0"
+version = "0.2.0"
 description = "A shared board for coding agents and their human owner."
 readme = "README.md"
 license = "MIT"
 authors = [
     { name = "ProfessorZ", email = "647217+ProfessorZ@users.noreply.github.com" }
+]
+keywords = ["mcp", "ai-agents", "coding-agents", "task-queue", "claude-code", "cursor", "codex"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Tools",
 ]
 requires-python = ">=3.13"
 dependencies = [

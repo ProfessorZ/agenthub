@@ -266,3 +266,16 @@ def from_iso(value: str | None) -> datetime | None:
 def utc_now() -> datetime:
     """Return the current time as a timezone-aware UTC timestamp."""
     return datetime.now(UTC)
+
+
+def like_pattern(query: str) -> str:
+    r"""Build an escaped SQLite ``LIKE`` pattern matching ``query`` anywhere.
+
+    Args:
+        query: Raw search text.
+
+    Returns:
+        Pattern suitable for ``LIKE ? ESCAPE '\'``.
+    """
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"

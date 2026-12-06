@@ -3,7 +3,7 @@
 import sqlite3
 from datetime import datetime
 
-from agenthub.db import from_iso, to_iso
+from agenthub.db import from_iso, like_pattern, to_iso
 from agenthub.errors import InvalidError, NotFoundError
 from agenthub.models import Note, NoteKind
 from agenthub.store import agents, events, limits
@@ -159,6 +159,22 @@ def delete_note(conn: sqlite3.Connection, *, note_id: int, actor: str, now: date
     )
 
 
+def get_note(conn: sqlite3.Connection, note_id: int) -> Note:
+    """Return one note.
+
+    Args:
+        conn: Board database connection.
+        note_id: Note number.
+
+    Returns:
+        The note.
+
+    Raises:
+        NotFoundError: If the note does not exist.
+    """
+    return _note(_require_row(conn, note_id))
+
+
 def list_notes(conn: sqlite3.Connection, *, project_id: str) -> list[Note]:
     """Return a project's notes, decisions first, then most recently edited.
 
@@ -173,5 +189,38 @@ def list_notes(conn: sqlite3.Connection, *, project_id: str) -> list[Note]:
         "SELECT * FROM notes WHERE project_id = ? ORDER BY (kind = 'decision') DESC,"
         " updated_at DESC, id DESC",
         (project_id,),
+    ).fetchall()
+    return [_note(row) for row in rows]
+
+
+def search_notes(
+    conn: sqlite3.Connection,
+    *,
+    query: str,
+    project_id: str | None = None,
+    limit: int = 20,
+) -> list[Note]:
+    """Search notes and decisions by title or body.
+
+    Args:
+        conn: Board database connection.
+        query: Non-empty text to match.
+        project_id: Optional project filter.
+        limit: Maximum number of matches.
+
+    Returns:
+        Matching notes, decisions first, then most recently updated.
+    """
+    pattern = like_pattern(query)
+    clauses = ["(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"]
+    params: list[str | int] = [pattern, pattern]
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        params.append(project_id)
+    where = " AND ".join(clauses)
+    rows = conn.execute(
+        f"SELECT * FROM notes WHERE {where}"
+        " ORDER BY (kind = 'decision') DESC, updated_at DESC, id DESC LIMIT ?",
+        (*params, limit),
     ).fetchall()
     return [_note(row) for row in rows]

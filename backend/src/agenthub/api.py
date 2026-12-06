@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request, Response
 from pydantic import BaseModel
 
 from agenthub import db, views
@@ -28,6 +28,7 @@ from agenthub.models import (
     TaskStatus,
 )
 from agenthub.store import agent_tokens, agents, comms, events, notes, projects, tasks
+from agenthub.webhooks import Notifier
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -35,6 +36,11 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 def _settings(request: Request) -> Settings:
     settings: Settings = request.app.state.settings
     return settings
+
+
+def _notifier(request: Request) -> Notifier:
+    notifier: Notifier = request.app.state.notifier
+    return notifier
 
 
 def _conn(
@@ -76,6 +82,7 @@ Conn = Annotated[sqlite3.Connection, Depends(_conn, scope="function")]
 Actor = Annotated[str, Depends(_actor)]
 Now = Annotated[datetime, Depends(_now)]
 Config = Annotated[Settings, Depends(_settings)]
+Notify = Annotated[Notifier, Depends(_notifier)]
 # A negative LIMIT means "no limit" to SQLite, so the lower bound matters too.
 Limit = Annotated[int, Query(ge=1, le=500)]
 
@@ -308,10 +315,17 @@ def heartbeat_task(task_id: int, conn: Conn, actor: Actor, now: Now, settings: C
 
 @router.post("/tasks/{task_id}/complete")
 def complete_task(
-    task_id: int, body: CompleteIn, conn: Conn, actor: Actor, now: Now, settings: Config
+    task_id: int,
+    body: CompleteIn,
+    conn: Conn,
+    actor: Actor,
+    now: Now,
+    settings: Config,
+    notifier: Notify,
+    background: BackgroundTasks,
 ) -> Task:
     """Mark a task done; the owner may close a task held by anyone."""
-    return tasks.complete_task(
+    task = tasks.complete_task(
         conn,
         task_id=task_id,
         actor=actor,
@@ -319,6 +333,8 @@ def complete_task(
         force=_is_owner(actor, settings),
         **body.model_dump(),
     )
+    background.add_task(notifier.task_completed, task, actor=actor)
+    return task
 
 
 @router.post("/tasks/{task_id}/release")
@@ -357,20 +373,38 @@ def list_questions(
 
 
 @router.post("/questions", status_code=201)
-def ask_question(body: QuestionIn, conn: Conn, actor: Actor, now: Now) -> Question:
+def ask_question(
+    body: QuestionIn,
+    conn: Conn,
+    actor: Actor,
+    now: Now,
+    notifier: Notify,
+    background: BackgroundTasks,
+) -> Question:
     """Ask the human owner a question or for approval."""
-    return comms.ask_question(conn, asked_by=actor, now=now, **body.model_dump())
+    asked = comms.ask_question(conn, asked_by=actor, now=now, **body.model_dump())
+    background.add_task(notifier.question_asked, asked)
+    return asked
 
 
 @router.post("/questions/{question_id}/answer")
 def answer_question(
-    question_id: int, body: AnswerIn, conn: Conn, actor: Actor, now: Now, settings: Config
+    question_id: int,
+    body: AnswerIn,
+    conn: Conn,
+    actor: Actor,
+    now: Now,
+    settings: Config,
+    notifier: Notify,
+    background: BackgroundTasks,
 ) -> Question:
     """Answer a question and unblock the task that waited on it."""
     _touch_owner(conn, actor, settings, now)
-    return comms.answer_question(
+    answered = comms.answer_question(
         conn, question_id=question_id, answered_by=actor, answer=body.answer, now=now
     )
+    background.add_task(notifier.question_answered, answered)
+    return answered
 
 
 @router.get("/messages")
@@ -446,3 +480,14 @@ def list_events(
 ) -> list[Event]:
     """Return the activity timeline, newest first."""
     return events.list_events(conn, project_id=project_id, task_id=task_id, limit=limit)
+
+
+@router.get("/search")
+def search_board(
+    conn: Conn,
+    q: str,
+    project_id: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> views.SearchResults:
+    """Search tasks, notes and messages matching ``q``."""
+    return views.search_board(conn, query=q, project_id=project_id, limit=limit)

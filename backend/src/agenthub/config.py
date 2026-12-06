@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 DEFAULT_PORT = 8787
+DEFAULT_WEBHOOK_EVENTS: tuple[str, ...] = ("question.asked", "task.completed", "lease.expired")
 _OWNER_TOKEN_FILE = "token"
 _AGENT_TOKEN_FILE = "agent-token"
 
@@ -30,6 +31,9 @@ class Settings:
         allowed_hosts: Extra hostnames the MCP endpoint answers to.
         ui_dir: Built web board to serve, if present.
         busy_timeout_ms: How long a request waits for another writer before failing.
+        webhook_url: Optional HTTP(S) URL receiving outgoing event notifications.
+        webhook_events: Event types forwarded to `webhook_url` (`*` for all).
+        webhook_secret: Optional shared secret for HMAC-SHA256 webhook signatures.
     """
 
     data_dir: Path
@@ -44,6 +48,9 @@ class Settings:
     allowed_hosts: tuple[str, ...] = ()
     ui_dir: Path | None = None
     busy_timeout_ms: int = 10_000
+    webhook_url: str | None = None
+    webhook_events: tuple[str, ...] = DEFAULT_WEBHOOK_EVENTS
+    webhook_secret: str | None = None
 
     @property
     def db_path(self) -> Path:
@@ -57,8 +64,14 @@ def _default_data_dir(env: Mapping[str, str]) -> Path:
 
 
 def _default_ui_dir() -> Path:
+    resolved = Path(__file__).resolve()
     # When run from a source checkout the built board sits next to backend/.
-    return Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    if len(resolved.parents) > 3:
+        checkout = resolved.parents[3] / "frontend" / "dist"
+        if checkout.is_dir():
+            return checkout
+    # When installed from a wheel the built board is bundled inside the package.
+    return resolved.parent / "_ui"
 
 
 def load_or_create_token(path: Path) -> str:
@@ -108,6 +121,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     hosts = tuple(
         host.strip() for host in source.get("AGENTHUB_ALLOWED_HOSTS", "").split(",") if host.strip()
     )
+    raw_webhook_url = (source.get("AGENTHUB_WEBHOOK_URL") or "").strip() or None
+    raw_webhook_events = source.get("AGENTHUB_WEBHOOK_EVENTS")
+    webhook_events = (
+        tuple(event.strip() for event in raw_webhook_events.split(",") if event.strip())
+        if raw_webhook_events is not None and raw_webhook_events.strip()
+        else DEFAULT_WEBHOOK_EVENTS
+    )
+    webhook_secret = (source.get("AGENTHUB_WEBHOOK_SECRET") or "").strip() or None
     return Settings(
         data_dir=data_dir,
         token=source.get("AGENTHUB_TOKEN") or load_or_create_token(data_dir / _OWNER_TOKEN_FILE),
@@ -121,4 +142,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         require_agent_tokens=_flag(source.get("AGENTHUB_REQUIRE_AGENT_TOKENS")),
         allowed_hosts=hosts,
         ui_dir=ui_dir if ui_dir.is_dir() else None,
+        webhook_url=raw_webhook_url,
+        webhook_events=webhook_events,
+        webhook_secret=webhook_secret,
     )

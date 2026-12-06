@@ -3,7 +3,7 @@
 import sqlite3
 from datetime import datetime, timedelta
 
-from agenthub.db import from_iso, to_iso
+from agenthub.db import from_iso, like_pattern, to_iso
 from agenthub.errors import ConflictError, InvalidError, NotFoundError
 from agenthub.models import Message, Question, QuestionKind, QuestionStatus, TaskStatus
 from agenthub.store import agents, events, limits
@@ -182,6 +182,37 @@ def list_messages(
         f"SELECT * FROM messages {where} ORDER BY id DESC LIMIT ?", (*params, limit)
     ).fetchall()
     return [_message(row) for row in reversed(rows)]
+
+
+def search_messages(
+    conn: sqlite3.Connection,
+    *,
+    query: str,
+    project_id: str | None = None,
+    limit: int = 20,
+) -> list[Message]:
+    """Search messages by body text, newest first.
+
+    Args:
+        conn: Board database connection.
+        query: Non-empty text to match.
+        project_id: Optional project filter.
+        limit: Maximum number of matches.
+
+    Returns:
+        Matching messages, newest first.
+    """
+    pattern = like_pattern(query)
+    clauses = ["body LIKE ? ESCAPE '\\'"]
+    params: list[str | int] = [pattern]
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        params.append(project_id)
+    where = " AND ".join(clauses)
+    rows = conn.execute(
+        f"SELECT * FROM messages WHERE {where} ORDER BY id DESC LIMIT ?", (*params, limit)
+    ).fetchall()
+    return [_message(row) for row in rows]
 
 
 def ask_question(
@@ -425,3 +456,56 @@ def _unblock_if_clear(
         project_id=unblocked["project_id"],
         task_id=task_id,
     )
+
+
+def withdraw_question(
+    conn: sqlite3.Connection,
+    *,
+    question_id: int,
+    actor: str,
+    now: datetime,
+    force: bool = False,
+) -> Question:
+    """Withdraw an open question that no longer needs an answer.
+
+    If the question was blocking a task and no other blocking questions remain
+    open on that task, the task returns to the queue reserved for its asker.
+
+    Args:
+        conn: Board database connection.
+        question_id: Question number.
+        actor: Who withdraws the question.
+        now: Time of withdrawal.
+        force: Whether the owner may withdraw someone else's question.
+
+    Returns:
+        The withdrawn question.
+
+    Raises:
+        NotFoundError: If no such question exists.
+        ConflictError: If already closed or asked by another agent.
+    """
+    question = get_question(conn, question_id)
+    if question.status is not QuestionStatus.OPEN:
+        raise ConflictError(f"Question #{question_id} is already {question.status}.")
+    if not force and question.asked_by != actor:
+        raise ConflictError(
+            f"Only '{question.asked_by}' can withdraw question #{question_id}."
+        )
+    conn.execute(
+        "UPDATE questions SET status = ?, answered_at = ? WHERE id = ?",
+        (QuestionStatus.WITHDRAWN, to_iso(now), question_id),
+    )
+    agents.touch(conn, actor, now)
+    events.record(
+        conn,
+        actor=actor,
+        type="question.withdrawn",
+        summary=f"withdrew question “{_preview(question.body)}”.",
+        now=now,
+        project_id=question.project_id,
+        task_id=question.task_id,
+    )
+    if question.task_id is not None and question.blocking:
+        _unblock_if_clear(conn, question.task_id, actor, question.asked_by, now)
+    return get_question(conn, question_id)

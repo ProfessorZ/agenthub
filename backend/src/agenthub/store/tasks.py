@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from agenthub.db import from_iso, to_iso
+from agenthub.db import from_iso, like_pattern, to_iso
 from agenthub.errors import ConflictError, InvalidError, NotFoundError
 from agenthub.models import (
     PRIORITY_RANK,
@@ -740,3 +740,38 @@ def requeue_task(conn: sqlite3.Connection, *, task_id: int, actor: str, now: dat
         task_id=task_id,
     )
     return get_task(conn, task_id)
+
+
+def search_tasks(
+    conn: sqlite3.Connection,
+    *,
+    query: str,
+    project_id: str | None = None,
+    limit: int = 20,
+) -> list[Task]:
+    """Search tasks across titles, briefs and handoffs, most recently updated first.
+
+    Args:
+        conn: Board database connection.
+        query: Non-empty text to match.
+        project_id: Optional project filter.
+        limit: Maximum number of matches.
+
+    Returns:
+        Matching tasks.
+    """
+    pattern = like_pattern(query)
+    clauses = [
+        "(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\'"
+        " OR COALESCE(handoff, '') LIKE ? ESCAPE '\\')"
+    ]
+    params: list[str | int] = [pattern, pattern, pattern]
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        params.append(project_id)
+    where = " AND ".join(clauses)
+    rows = conn.execute(
+        f"SELECT * FROM tasks WHERE {where} ORDER BY updated_at DESC, id DESC LIMIT ?",
+        (*params, limit),
+    ).fetchall()
+    return _hydrate(conn, rows)

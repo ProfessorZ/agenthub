@@ -5,6 +5,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
+from agenthub.errors import InvalidError
 from agenthub.models import (
     Agent,
     Event,
@@ -50,6 +51,15 @@ class CheckIn(BaseModel):
     unread_messages: int
     your_open_questions: list[Question]
     projects: list[Project]
+
+
+class SearchResults(BaseModel):
+    """Cross-board matches across tasks, notes and messages."""
+
+    query: str
+    tasks: list[Task]
+    notes: list[Note]
+    messages: list[Message]
 
 
 def task_detail(conn: sqlite3.Connection, task_id: int) -> TaskDetail:
@@ -126,4 +136,36 @@ def check_in(conn: sqlite3.Connection, agent: Agent, now: datetime) -> CheckIn:
             conn, asked_by=agent.id, status=QuestionStatus.OPEN
         ),
         projects=projects.list_projects(conn),
+    )
+
+
+def search_board(
+    conn: sqlite3.Connection,
+    *,
+    query: str,
+    project_id: str | None = None,
+    limit: int = 20,
+) -> SearchResults:
+    """Search tasks, notes and messages for matching text.
+
+    Args:
+        conn: Board database connection.
+        query: Non-empty search phrase.
+        project_id: Optional project filter.
+        limit: Maximum matches returned per section.
+
+    Returns:
+        Matching tasks, notes and messages.
+
+    Raises:
+        InvalidError: If the query is blank.
+    """
+    cleaned = query.strip()
+    if not cleaned:
+        raise InvalidError("Search query must not be blank.")
+    return SearchResults(
+        query=cleaned,
+        tasks=tasks.search_tasks(conn, query=cleaned, project_id=project_id, limit=limit),
+        notes=notes.search_notes(conn, query=cleaned, project_id=project_id, limit=limit),
+        messages=comms.search_messages(conn, query=cleaned, project_id=project_id, limit=limit),
     )

@@ -11,7 +11,8 @@ calling, or a *personal* one, which fixes the caller's agent name.
 import asyncio
 import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
@@ -82,6 +83,20 @@ AgentResolver = Callable[[str], str | None]
 def current_caller() -> Caller:
     """Return who the request being handled was authenticated as."""
     return _caller.get()
+
+
+@contextmanager
+def as_caller(caller: Caller) -> Iterator[None]:
+    """Bind ``caller`` as the active identity for the enclosed block.
+
+    Args:
+        caller: Verified caller identity (used by HTTP middleware and stdio MCP).
+    """
+    marker = _caller.set(caller)
+    try:
+        yield
+    finally:
+        _caller.reset(marker)
 
 
 def _required_access(path: str) -> _Access:

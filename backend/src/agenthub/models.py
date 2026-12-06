@@ -46,7 +46,11 @@ class AgentKind(StrEnum):
     """What sort of participant an agent record describes."""
 
     CLAUDE = "claude"
+    CODEX = "codex"
     CHATGPT = "chatgpt"
+    CURSOR = "cursor"
+    COPILOT = "copilot"
+    GEMINI = "gemini"
     HUMAN = "human"
     OTHER = "other"
 
