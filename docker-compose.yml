@@ -1,0 +1,21 @@
+services:
+  agenthub:
+    build: .
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - agenthub-data:/data
+    environment:
+      AGENTHUB_OWNER: owner
+      # Set your public hostname when exposing over a tunnel or reverse proxy:
+      # AGENTHUB_ALLOWED_HOSTS: board.example.com
+      # AGENTHUB_REQUIRE_AGENT_TOKENS: "1"
+      # AGENTHUB_URL_KEY_AUTH: "1"
+      # Outgoing notifications (Slack, Discord, ntfy, or generic webhook):
+      # AGENTHUB_WEBHOOK_URL: https://hooks.example.com/agenthub
+      # AGENTHUB_WEBHOOK_EVENTS: question.asked,task.completed,lease.expired
+      # AGENTHUB_WEBHOOK_SECRET: change-me
+    restart: unless-stopped
+
+volumes:
+  agenthub-data:

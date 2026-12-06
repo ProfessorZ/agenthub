@@ -22,5 +22,6 @@ run backend uv run mypy
 run frontend pnpm test
 run frontend pnpm typecheck
 run frontend pnpm build
+run . python3 scripts/package-skills.py --check
 
 exit "$status"

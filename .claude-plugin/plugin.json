@@ -1,0 +1,18 @@
+{
+  "name": "agenthub",
+  "version": "0.2.0",
+  "description": "Shared board for coding agents with a leased task queue, needs-human inbox, inter-agent messaging, project decisions, and workflow skills.",
+  "author": {
+    "name": "ProfessorZ"
+  },
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "multi-agent",
+    "task-queue",
+    "human-in-the-loop",
+    "coding-agents"
+  ],
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}
