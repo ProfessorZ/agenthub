@@ -15,7 +15,7 @@ from agenthub.config import Settings, _default_ui_dir
 from agenthub.connect import CLIENT_IDS, render_snippet
 from agenthub.demo import seed_demo
 from agenthub.models import AgentKind, QuestionStatus, TaskStatus
-from agenthub.store import agent_tokens, comms, projects, tasks
+from agenthub.store import agent_tokens, agents, comms, projects, tasks
 from agenthub.webhooks import Notifier, sign_payload, validate_webhook_url
 
 OWNER_TOKEN = "owner-secret"
@@ -365,6 +365,17 @@ class TestDemoAndConnect:
         assert any(t.depends_on for t in all_tasks)
         open_questions = comms.list_questions(conn, status=QuestionStatus.OPEN)
         assert len(open_questions) == 2
+
+    def test_seed_demo_registers_the_owner_as_a_person(
+        self, conn: sqlite3.Connection, now: datetime
+    ):
+        # Act
+        with db.transaction(conn):
+            seed_demo(conn, owner="sam", now=now, lease=timedelta(minutes=30))
+
+        # Assert: the board lists every other kind as a coding agent.
+        kinds = {agent.id: agent.kind for agent in agents.list_agents(conn, now=now)}
+        assert kinds["sam"] is AgentKind.HUMAN
 
     def test_connect_renders_every_client_and_issues_token(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

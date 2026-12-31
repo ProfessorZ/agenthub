@@ -29,6 +29,9 @@ def seed_demo(
     codex = "codex@ci-runner"
     cursor = "cursor@macbook"
 
+    # The web API marks the owner as human on every write; seeding bypasses it.
+    agents.touch(conn, owner, t(240), kind=AgentKind.HUMAN)
+
     agent_tokens.issue(conn, claude, now=t(180))
     agent_tokens.issue(conn, codex, now=t(120))
 
