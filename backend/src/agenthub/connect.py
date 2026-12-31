@@ -21,6 +21,7 @@ CLIENTS: tuple[ClientTemplate, ...] = (
     ClientTemplate("copilot", "VS Code / Copilot", ".vscode/mcp.json"),
     ClientTemplate("codex", "Codex CLI", "~/.codex/config.toml"),
     ClientTemplate("gemini", "Gemini CLI", "~/.gemini/settings.json"),
+    ClientTemplate("t3code", "T3 Code", "Settings → Tools → Add server"),
     ClientTemplate("stdio", "Stdio (Claude Desktop / Zed)", "mcpServers JSON"),
     ClientTemplate("chatgpt", "ChatGPT", "Custom connector URL"),
 )
@@ -113,6 +114,20 @@ def render_snippet(
             }
         }
         return json.dumps(payload, indent=2)
+
+    if client == "t3code":
+        # Form values rather than JSON: T3 Code falls back to default settings
+        # when its settings.json has a typo, so hand-editing it is risky.
+        return (
+            "# Not needed for Claude Code, Codex, Antigravity, Grok Build and OpenCode:\n"
+            "# `agenthub setup` covers those.\n"
+            "# T3 Code: Settings → Tools → Add server, choose URL, then Add header.\n"
+            f"# All agents in T3 Code will share the board name '{agent}'.\n"
+            "Name:   agenthub\n"
+            f"URL:    {mcp_url}\n"
+            "Header: Authorization\n"
+            f"Value:  Bearer {secret}"
+        )
 
     if client == "stdio":
         payload = {

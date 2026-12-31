@@ -401,6 +401,32 @@ class TestDemoAndConnect:
         with db.connect(tmp_path / "board.db") as conn:
             assert agent_tokens.resolve(conn, issued_secret) == "cursor@laptop"
 
+    def test_connect_t3code_prints_the_values_for_its_add_server_form(self):
+        # Act
+        snippet = render_snippet(
+            "t3code", url="http://127.0.0.1:8787", agent="t3code@laptop", token="tok-xyz"
+        )
+
+        # Assert: every form field is there, plus where to find the form
+        assert "Settings → Tools → Add server" in snippet
+        assert "choose URL" in snippet
+        fields = dict(
+            line.split(":", 1) for line in snippet.splitlines() if not line.startswith("#")
+        )
+        assert {name: value.strip() for name, value in fields.items()} == {
+            "Name": "agenthub",
+            "URL": "http://127.0.0.1:8787/mcp",
+            "Header": "Authorization",
+            "Value": "Bearer tok-xyz",
+        }
+
+    def test_connect_t3code_warns_that_its_agents_share_one_name(self):
+        # Act
+        snippet = render_snippet("t3code", url="http://127.0.0.1:8787", agent="t3code@laptop")
+
+        # Assert
+        assert "share the board name 't3code@laptop'" in snippet
+
     def test_connect_refuses_reserved_owner_name(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ):

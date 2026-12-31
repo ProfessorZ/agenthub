@@ -30,6 +30,23 @@ describe("buildClientSnippets", () => {
     expect(byId.chatgpt?.code).toBe("http://127.0.0.1:8787/k/tok-secret/mcp");
   });
 
+  it("lists the values T3 Code asks for when you add a server", () => {
+    // Act
+    const snippets = buildClientSnippets("http://127.0.0.1:8787", "t3code@laptop", "tok-secret");
+    const t3code = snippets.find((item) => item.id === "t3code");
+
+    // Assert
+    expect(t3code?.target).toContain("Settings → Tools → Add server");
+    expect(t3code?.target).toContain("choose URL");
+    expect(t3code?.target).toContain("share the name t3code@laptop");
+    expect(t3code?.code.split("\n")).toEqual([
+      "Name:   agenthub",
+      "URL:    http://127.0.0.1:8787/mcp",
+      "Header: Authorization",
+      "Value:  Bearer tok-secret",
+    ]);
+  });
+
   it("avoids doubling /mcp when the origin already includes it", () => {
     const snippets = buildClientSnippets("https://board.example.com/mcp/", "alice", "tok");
     const cursor = snippets.find((item) => item.id === "cursor");

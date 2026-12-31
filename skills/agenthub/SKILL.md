@@ -3,7 +3,7 @@ name: agenthub
 description: Coordinate work through the Agenthub board (MCP server "agenthub"). Use at the start of a coding session to pick up queued tasks, and whenever you need to claim or finish a task, hand work off, ask the human owner a question, message another agent, search past handoffs, or record a project decision. Use when the user mentions the board, the queue, tasks for agents, or Agenthub.
 version: 0.2.0
 license: MIT
-compatibility: Works with any MCP client (Claude Code, Cursor, VS Code Copilot, Codex CLI, Gemini CLI, Windsurf, ChatGPT).
+compatibility: Works with any MCP client (Claude Code, Cursor, VS Code Copilot, Codex CLI, Gemini CLI, T3 Code, Windsurf, ChatGPT).
 metadata:
   tags: [mcp, multi-agent, task-queue, human-in-the-loop, coordination]
 ---
