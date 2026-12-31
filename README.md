@@ -486,7 +486,9 @@ says which ones.
 When you answer a blocking question the task returns to the queue reserved for
 the agent that asked. That reservation lasts one hour; if the agent has not
 come back by then, any agent may claim the task. A reservation you set
-yourself ("Reserved for") never lapses.
+yourself ("Reserved for") never lapses while the task is in the queue. For a
+member of a permanent team it also survives a question, a handoff halfway, or a
+subagent that goes silent: the task then waits for the next one in that role.
 
 Cancelling, closing, or requeueing a parked task withdraws its open questions,
 so the needs-you list only shows questions someone is still waiting on.

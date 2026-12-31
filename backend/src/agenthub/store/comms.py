@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from agenthub.db import from_iso, like_pattern, to_iso
 from agenthub.errors import ConflictError, InvalidError, NotFoundError
 from agenthub.models import Message, Question, QuestionKind, QuestionStatus, TaskStatus
-from agenthub.store import agents, events, limits
+from agenthub.store import agents, events, limits, tasks
 from agenthub.store.projects import require_project
 
 _PREVIEW_LENGTH = 80
@@ -293,8 +293,20 @@ def ask_question(
         conn.execute(
             "UPDATE tasks SET status = ?, claimed_by = NULL, lease_expires_at = NULL,"
             " assignee = CASE WHEN ? THEN ? ELSE COALESCE(assignee, ?) END,"
+            # Still somebody's choice only if this does not change the assignee.
+            " assignee_chosen = CASE WHEN assignee IS NULL OR (? AND assignee != ?) THEN 0"
+            " ELSE assignee_chosen END,"
             " reserved_until = NULL, updated_at = ? WHERE id = ?",
-            (TaskStatus.BLOCKED, int(was_holder), asked_by, asked_by, stamp, task_id),
+            (
+                TaskStatus.BLOCKED,
+                was_holder,
+                asked_by,
+                asked_by,
+                was_holder,
+                asked_by,
+                stamp,
+                task_id,
+            ),
         )
         events.record(
             conn,
@@ -434,7 +446,8 @@ def _unblock_if_clear(
         return
     unblocked = conn.execute(
         "UPDATE tasks SET status = ?, updated_at = ?,"
-        " reserved_until = CASE WHEN assignee = ? THEN ? ELSE reserved_until END"
+        " reserved_until = CASE WHEN assignee = ?"
+        f" AND NOT {tasks.KEPT_FOR_ROLE} THEN ? ELSE reserved_until END"
         " WHERE id = ? AND status = ? RETURNING title, project_id",
         (
             TaskStatus.QUEUED,
@@ -489,9 +502,7 @@ def withdraw_question(
     if question.status is not QuestionStatus.OPEN:
         raise ConflictError(f"Question #{question_id} is already {question.status}.")
     if not force and question.asked_by != actor:
-        raise ConflictError(
-            f"Only '{question.asked_by}' can withdraw question #{question_id}."
-        )
+        raise ConflictError(f"Only '{question.asked_by}' can withdraw question #{question_id}.")
     conn.execute(
         "UPDATE questions SET status = ?, answered_at = ? WHERE id = ?",
         (QuestionStatus.WITHDRAWN, to_iso(now), question_id),

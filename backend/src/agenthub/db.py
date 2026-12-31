@@ -85,6 +85,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     priority INTEGER NOT NULL DEFAULT 1,
     created_by TEXT NOT NULL,
     assignee TEXT,
+    -- 1 if somebody chose the assignee. 0 if the task is only held for whoever
+    -- asked a question about it.
+    assignee_chosen INTEGER NOT NULL DEFAULT 0,
     reserved_until TEXT,
     claimed_by TEXT,
     lease_expires_at TEXT,
@@ -167,6 +170,7 @@ CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
 # (table, column, declaration) for columns added after the first release.
 _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("tasks", "reserved_until", "TEXT"),
+    ("tasks", "assignee_chosen", "INTEGER NOT NULL DEFAULT 0"),
     ("agents", "team", "TEXT"),
     ("sessions", "parent", "TEXT"),
     ("sessions", "role", "TEXT"),

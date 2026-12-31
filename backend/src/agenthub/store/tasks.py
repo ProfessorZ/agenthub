@@ -34,6 +34,13 @@ _AVAILABLE_TO_AGENT = (
     " OR (t.reserved_until IS NOT NULL AND t.reserved_until < ?))"
 )
 
+# A role in a permanent team outlives the subagent that fills it. So a task that
+# somebody reserved for the role waits for the next one, however this one ended.
+KEPT_FOR_ROLE = (
+    "(assignee_chosen = 1 AND EXISTS"
+    " (SELECT 1 FROM agents WHERE agents.id = assignee AND agents.team IS NOT NULL))"
+)
+
 
 def _hydrate(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> list[Task]:
     if not rows:
@@ -252,7 +259,7 @@ def create_task(
     stamp = to_iso(now)
     cursor = conn.execute(
         "INSERT INTO tasks (project_id, title, description, priority, created_by, assignee,"
-        " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        " assignee_chosen, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             project_id,
             title.strip(),
@@ -260,6 +267,7 @@ def create_task(
             PRIORITY_RANK[priority],
             actor,
             assignee or None,
+            int(bool(assignee)),
             stamp,
             stamp,
         ),
@@ -331,6 +339,7 @@ def update_task(
         "UPDATE tasks SET title = COALESCE(?, title), description = COALESCE(?, description),"
         " priority = COALESCE(?, priority),"
         " assignee = CASE WHEN ? IS NULL THEN assignee ELSE NULLIF(?, '') END,"
+        " assignee_chosen = CASE WHEN ? IS NULL THEN assignee_chosen ELSE ? != '' END,"
         " reserved_until = CASE WHEN ? IS NULL THEN reserved_until ELSE NULL END,"
         " branch = COALESCE(?, branch), pr_url = COALESCE(?, pr_url),"
         " commit_sha = COALESCE(?, commit_sha), updated_at = ? WHERE id = ?",
@@ -338,6 +347,8 @@ def update_task(
             title.strip() if title else None,
             description,
             PRIORITY_RANK[priority] if priority else None,
+            assignee,
+            assignee,
             assignee,
             assignee,
             assignee,
@@ -385,7 +396,8 @@ def expire_leases(conn: sqlite3.Connection, *, now: datetime) -> list[int]:
     for row in stale:
         conn.execute(
             "UPDATE tasks SET status = ?, claimed_by = NULL, lease_expires_at = NULL,"
-            " assignee = CASE WHEN assignee = claimed_by THEN NULL ELSE assignee END,"
+            " assignee = CASE WHEN assignee = claimed_by"
+            f" AND NOT {KEPT_FOR_ROLE} THEN NULL ELSE assignee END,"
             " reserved_until = NULL, updated_at = ? WHERE id = ?",
             (TaskStatus.QUEUED, stamp, row["id"]),
         )
@@ -461,12 +473,13 @@ def claim_task(
         "UPDATE tasks SET status = 'in_progress', claimed_by = ?, lease_expires_at = ?,"
         " updated_at = ?, reserved_until = NULL,"
         # A lapsed reservation for someone else ends when the task is taken.
-        " assignee = CASE WHEN assignee = ? THEN assignee ELSE NULL END"
+        " assignee = CASE WHEN assignee = ? THEN assignee ELSE NULL END,"
+        " assignee_chosen = CASE WHEN assignee = ? THEN assignee_chosen ELSE 0 END"
         " WHERE id = ("
         f" SELECT t.id FROM tasks t WHERE {' AND '.join(filters)}"
         " ORDER BY (t.assignee = ?) DESC, t.priority DESC, t.created_at, t.id LIMIT 1"
         ") AND status = 'queued' RETURNING *",
-        (agent, to_iso(now + lease), stamp, agent, *params, agent),
+        (agent, to_iso(now + lease), stamp, agent, agent, *params, agent),
     ).fetchone()
 
     if claimed is None:
@@ -628,10 +641,12 @@ def release_task(
         raise ConflictError(f"Task #{task_id} is not in progress (status: {row['status']}).")
     conn.execute(
         "UPDATE tasks SET status = ?, handoff = ?, claimed_by = NULL, lease_expires_at = NULL,"
-        # Whoever gives a task up should not keep it reserved for themselves.
-        " assignee = CASE WHEN assignee = claimed_by THEN NULL ELSE assignee END,"
+        # Whoever gives a task up should not keep it reserved for themselves. But
+        # if it was meant for the role, the next one can go on with the handoff.
+        " assignee = CASE WHEN assignee = claimed_by"
+        f" AND (? OR NOT {KEPT_FOR_ROLE}) THEN NULL ELSE assignee END,"
         " reserved_until = NULL, updated_at = ? WHERE id = ?",
-        (TaskStatus.QUEUED, handoff.strip(), to_iso(now), task_id),
+        (TaskStatus.QUEUED, handoff.strip(), force, to_iso(now), task_id),
     )
     agents.touch(conn, actor, now)
     events.record(

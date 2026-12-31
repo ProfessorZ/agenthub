@@ -76,7 +76,8 @@ each member is for, also those who are not working right now.
 
 - **Hand work to a role**: `create_task` with `assignee` set to the member's name.
   Nobody picks it up by itself. When you run the session, start the subagent of
-  that name and tell it which task number to claim.
+  that name and tell it which task number to claim. The task stays with the role
+  until it is done, also when a subagent stops halfway.
 - **Remember**: use `remember` for what helps you every time, such as how to run
   the tests here or a trap you fell into. You hear your latest notes when you
   start, and `check_in` returns them all as `your_notes`. Use `forget` when one is
