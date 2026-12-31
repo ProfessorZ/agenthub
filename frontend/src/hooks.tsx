@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { Api, Question } from "./api";
+import { previewLine } from "./lib/format";
 
 const ApiContext = createContext<Api | null>(null);
 
@@ -119,11 +120,6 @@ export const ErrorText = ({ message }: { message: string | null }) =>
 const ALERTS_KEY = "agenthub.alerts";
 
 const hasNotificationApi = (): boolean => typeof window !== "undefined" && "Notification" in window;
-
-const previewLine = (text: string, max = 120): string => {
-  const flat = text.trim().replace(/\s+/g, " ");
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
-};
 
 export interface AlertControls {
   supported: boolean;

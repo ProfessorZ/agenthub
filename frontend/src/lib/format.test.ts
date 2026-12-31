@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Task } from "../api";
-import { isWebUrl, leaseFraction, sortIntoLanes, timeAgo } from "./format";
+import { isWebUrl, leaseFraction, previewLine, sortIntoLanes, timeAgo } from "./format";
 
 const NOW = new Date("2026-01-01T12:00:00Z");
 
@@ -126,5 +126,15 @@ describe("isWebUrl", () => {
     expect(isWebUrl(" https://example.test")).toBe(false);
     expect(isWebUrl("")).toBe(false);
     expect(isWebUrl(null)).toBe(false);
+  });
+});
+
+describe("previewLine", () => {
+  it("puts text on one line and leaves it whole when it fits", () => {
+    expect(previewLine("  Seed first.\n\nThen test. ")).toBe("Seed first. Then test.");
+  });
+
+  it("counts the ellipsis towards the longest result", () => {
+    expect(previewLine("abcdefgh", 5)).toBe("abcd…");
   });
 });
