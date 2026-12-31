@@ -2,16 +2,18 @@
 
 import argparse
 import asyncio
+import os
 import secrets
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
 
-from agenthub import db
+from agenthub import db, hook, setup
 from agenthub.app import create_app
 from agenthub.auth import Caller, Role, as_caller
 from agenthub.config import Settings, load_settings
@@ -19,8 +21,13 @@ from agenthub.connect import CLIENT_IDS, render_snippet
 from agenthub.demo import seed_demo
 from agenthub.errors import BoardError
 from agenthub.mcp_server import build_server
-from agenthub.store import agent_tokens, agents
+from agenthub.store import agent_tokens, agents, sessions
 from agenthub.webhooks import Notifier
+
+# Agents that start the tools once per session, and where they put its id.
+_SESSION_ID_IN = {"grok": "GROK_SESSION_ID"}
+# The hook that names the session runs at the same time as the tools start.
+SESSION_WAIT_SECONDS = 2.0
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -39,12 +46,32 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument("--host", help="Interface to listen on (default 127.0.0.1).")
     demo.add_argument("--port", type=int, help="Port to listen on (default 8787).")
 
+    setup_cmd = commands.add_parser(
+        "setup",
+        help="Connect the coding agents on this machine: hooks, board tools and skills.",
+    )
+    setup_cmd.add_argument(
+        "agents",
+        nargs="*",
+        metavar="agent",
+        help=f"Agents to connect: {', '.join(setup.HOSTS)} (default: all that are installed).",
+    )
+    setup_cmd.add_argument(
+        "--remove", action="store_true", help="Disconnect them again. Keeps the board itself."
+    )
+    setup_cmd.add_argument("--yes", "-y", action="store_true", help="Don't ask for confirmation.")
+
     mcp_cmd = commands.add_parser(
         "mcp", help="Run the MCP server over stdio against the local board database."
     )
     mcp_cmd.add_argument(
         "--agent",
         help="Pin this stdio session to one agent name (same protection as a personal token).",
+    )
+    mcp_cmd.add_argument(
+        "--session-of",
+        choices=sorted(_SESSION_ID_IN),
+        help="Act under the name of the agent session that started this (used by `setup`).",
     )
 
     connect = commands.add_parser(
@@ -129,6 +156,139 @@ def _connect_command(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _confirmed(args: argparse.Namespace) -> bool | None:
+    """Ask for a go-ahead; None when there is nobody to ask."""
+    if args.yes:
+        return True
+    if not sys.stdin.isatty():
+        print("agenthub: nobody to ask here. Run it again with --yes to go ahead.", file=sys.stderr)
+        return None
+    return input("Continue? [y/N] ").strip().lower() in {"y", "yes"}
+
+
+def _setup_command(args: argparse.Namespace, settings: Settings) -> int:
+    """Connect or disconnect the coding agents on this machine."""
+    unknown = [name for name in args.agents if name not in setup.HOSTS]
+    if unknown:
+        print(
+            f"agenthub: unknown agent '{unknown[0]}'. Choose from: {', '.join(setup.HOSTS)}.",
+            file=sys.stderr,
+        )
+        return 2
+    chosen = [setup.HOSTS[name] for name in args.agents or setup.HOSTS]
+    return _disconnect(args, settings, chosen) if args.remove else _connect(args, settings, chosen)
+
+
+def _list(hosts: Sequence[setup.Host]) -> str:
+    """Name agents the way a sentence does: "A, B and C"."""
+    *others, last = [host.label for host in hosts]
+    return f"{', '.join(others)} and {last}" if others else last
+
+
+def _connect(args: argparse.Namespace, settings: Settings, chosen: Sequence[setup.Host]) -> int:
+    hosts = [host for host in chosen if setup.is_installed(host)]
+    missing = [host.label for host in chosen if host not in hosts]
+    if not hosts or (args.agents and missing):
+        print(f"agenthub: not installed here: {', '.join(missing)}.", file=sys.stderr)
+        return 1
+    try:
+        python = setup.lasting_python()
+    except BoardError as error:
+        print(f"agenthub: {error}", file=sys.stderr)
+        return 1
+    folder = settings.data_dir.resolve()
+    running = setup.running_board(settings)
+    if running == "":
+        print(
+            f"agenthub: the board running on port {settings.port} is an older version that can't"
+            " show sessions. Restart it, then run setup again.",
+            file=sys.stderr,
+        )
+        return 1
+    if running is not None and running != db.board_id(settings.db_path):
+        print(
+            f"agenthub: the board running on port {settings.port} keeps its data somewhere else"
+            f" than {folder}, so it would never show these agents. Run setup with the same"
+            " AGENTHUB_DATA_DIR as that board. If it runs in Docker, start it on a folder of"
+            f" this machine first: AGENTHUB_DATA={folder} docker compose up -d --build",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"This installs an agenthub plugin in {_list(hosts)}:")
+    print("  Hooks   Sessions and subagents show up on the board: folder name, state and the")
+    print("          sort of work (editing, running commands), never what is said.")
+    print("  Tools   The board's tools, running on this machine without a token.")
+    print("  Skills  How to work with the board.")
+    print(f"They connect to the board in {folder}.")
+    print("Undo it at any time with `agenthub setup --remove`.")
+    go_ahead = _confirmed(args)
+    if not go_ahead:
+        return 2 if go_ahead is None else 1
+
+    failed = False
+    advised: set[str] = set()
+    try:
+        setup.check_python(python)
+    except BoardError as error:
+        print(f"agenthub: {error}", file=sys.stderr)
+        return 1
+    # The hooks never create anything, so the board has to exist beforehand.
+    db.make_private(settings.db_path)
+    with db.connect(settings.db_path, settings.busy_timeout_ms) as conn:
+        db.migrate(conn)
+    for host in hosts:
+        try:
+            setup.connect(host, settings, python=python)
+        except BoardError as error:
+            print(f"\nagenthub: {host.label} is not connected. {error}", file=sys.stderr)
+            failed = True
+            continue
+        print(f"\n{host.label} is connected. {host.next_step}")
+        for command in setup.entries_made_by_hand(host):
+            if command in advised:
+                continue
+            advised.add(command)
+            print("It also has an agenthub entry made by hand. Remove that one with:")
+            print(f"  {command}")
+    return 1 if failed else 0
+
+
+def _disconnect(args: argparse.Namespace, settings: Settings, chosen: Sequence[setup.Host]) -> int:
+    hosts = [host for host in chosen if setup.is_connected(host, settings)]
+    if not hosts:
+        print("Nothing to remove.")
+        return 0
+    print(f"This removes the agenthub plugin from {_list(hosts)}.")
+    print("The board and everything on it stay.")
+    go_ahead = _confirmed(args)
+    if not go_ahead:
+        return 2 if go_ahead is None else 1
+    failed = False
+    for host in hosts:
+        try:
+            setup.disconnect(host, settings)
+            print(f"{host.label} is disconnected.")
+        except BoardError as error:
+            print(f"agenthub: {host.label}: {error}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def _name_of_session(settings: Settings, kind: str) -> str | None:
+    """Find the board name of the agent session that started this process."""
+    session_id = os.environ.get(_SESSION_ID_IN[kind])
+    if not session_id:
+        return None
+    give_up = time.monotonic() + SESSION_WAIT_SECONDS
+    while True:
+        with db.connect(settings.db_path, settings.busy_timeout_ms) as conn:
+            name = sessions.name_of(conn, kind=kind, session_id=session_id)
+        if name is not None or time.monotonic() > give_up:
+            return name
+        time.sleep(0.05)
+
+
 def _mcp_stdio_command(args: argparse.Namespace, settings: Settings) -> int:
     """Expose the MCP server over stdio against the local board database."""
     pinned: str | None = None
@@ -145,8 +305,15 @@ def _mcp_stdio_command(args: argparse.Namespace, settings: Settings) -> int:
         db.migrate(conn)
 
     caller = Caller(Role.AGENT, pinned) if pinned is not None else Caller(Role.SHARED)
+    greeting = ""
+    if pinned is None and args.session_of is not None:
+        name = _name_of_session(settings, args.session_of)
+        # Only a default: the session's subagents use the same server, under
+        # their own names.
+        caller = Caller(Role.SHARED, name)
+        greeting = hook.introduction(name) if name is not None else ""
     notifier = Notifier.from_settings(settings)
-    server = build_server(settings, notifier=notifier)
+    server = build_server(settings, notifier=notifier, greeting=greeting)
     with as_caller(caller):
         asyncio.run(server.run_stdio_async())
     return 0
@@ -250,6 +417,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _agent_token_command(args, settings)
     if args.command == "connect":
         return _connect_command(args, settings)
+    if args.command == "setup":
+        return _setup_command(args, settings)
     if args.command == "mcp":
         return _mcp_stdio_command(args, settings)
     if args.command == "demo":

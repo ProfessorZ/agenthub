@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build a Python wheel and sdist with the web board UI bundled inside the package.
+# Build a Python wheel and sdist with the web board UI and the skills bundled inside the package.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ui_target="$root/backend/src/agenthub/_ui"
+skills_target="$root/backend/src/agenthub/_skills"
 out_dir="$root/dist"
 skip_frontend=0
 
@@ -15,7 +16,7 @@ for arg in "$@"; do
 done
 
 cleanup() {
-  rm -rf "$ui_target"
+  rm -rf "$ui_target" "$skills_target"
 }
 trap cleanup EXIT
 
@@ -29,9 +30,11 @@ if [[ ! -f "$root/frontend/dist/index.html" ]]; then
   exit 1
 fi
 
-rm -rf "$ui_target"
-mkdir -p "$ui_target"
+rm -rf "$ui_target" "$skills_target"
+mkdir -p "$ui_target" "$skills_target"
 cp -R "$root/frontend/dist/." "$ui_target/"
+# `agenthub setup` installs these into the agents it connects.
+cp -R "$root/skills/." "$skills_target/"
 
 mkdir -p "$out_dir"
 echo "==> Building Python distributions into $out_dir"
@@ -51,5 +54,9 @@ with zipfile.ZipFile(wheel) as archive:
     names = set(archive.namelist())
 if "agenthub/_ui/index.html" not in names:
     raise SystemExit(f"Bundled UI missing from {wheel.name}!")
+if "agenthub/_skills/agenthub/SKILL.md" not in names:
+    raise SystemExit(f"Bundled skills missing from {wheel.name}!")
+if "agenthub/hosts/opencode_plugin/index.js" not in names:
+    raise SystemExit(f"OpenCode plugin missing from {wheel.name}!")
 print(f"Verified bundled UI inside {wheel.name} ({sum(n.startswith('agenthub/_ui/') for n in names)} files).")
 PY

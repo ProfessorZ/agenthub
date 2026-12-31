@@ -16,9 +16,9 @@ needs-human inbox, and per-project notes. You reach it through the `agenthub`
 MCP tools.
 
 If the `agenthub` tools are not connected yet, tell the user and read
-`references/setup.md` in this skill folder to offer concrete one-command setup
-instructions (`uvx agenthub serve`, Docker, or stdio MCP). Do not invent board
-state.
+`references/setup.md` in this skill folder to offer concrete setup instructions.
+For Claude Code, Codex, Antigravity, Grok Build and OpenCode that is one
+command, `agenthub setup`, which the user runs. Do not invent board state.
 
 ## Your name
 
