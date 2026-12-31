@@ -254,6 +254,24 @@ class TestInsideOpenCode:
 
         assert [rows[0][1] for rows in played["seen"][-2:]] == ["working", "idle"]
 
+    def test_does_not_wait_for_a_helper_that_was_deleted(self, play):
+        # Arrange / Act: once it was busy, once it had asked something
+        played = play(
+            _event("session.execution.started"),
+            _event("session.execution.started", "child"),
+            _event("permission.asked", "child", id="p1"),
+            _event("session.deleted", "child"),
+            _event("session.execution.succeeded"),
+        )
+
+        # Assert
+        assert [rows[0][1] for rows in played["seen"][-3:]] == ["needs_you", "working", "idle"]
+
+    def test_leaves_the_old_folder_when_it_moves(self, play):
+        played = play(_event("session.execution.started"), _event("session.moved"))
+
+        assert [rows[0][2] for rows in played["seen"]] == [0, 1]
+
     def test_leaves_the_board_when_its_terminal_closes(self, play):
         played = play(
             _event("session.execution.started"),

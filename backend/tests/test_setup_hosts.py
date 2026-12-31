@@ -181,7 +181,6 @@ class TestAntigravity:
 
         assert theirs.is_dir()
 
-
 class TestToolsOfOneSession:
     """`agenthub mcp --session-of grok`, which Grok starts once per session."""
 
@@ -222,6 +221,20 @@ class TestToolsOfOneSession:
         assert cli.main(["mcp", "--session-of", "grok"]) == 0
         assert served["caller"].agent == "grok@shop"
         assert "`grok@shop`" in served["told"]
+
+    def test_hears_what_an_earlier_session_left_behind(self, home, served, monkeypatch):
+        # Arrange: Grok does not pass on what the hook says when a session starts
+        self._open_session(home)
+        monkeypatch.setenv("GROK_SESSION_ID", "g1")
+        with db.connect(load_settings().db_path) as conn:
+            team.remember(conn, "grok@shop", "Run the tests with make.", now=db.utc_now())
+
+        # Act
+        cli.main(["mcp", "--session-of", "grok"])
+
+        # Assert
+        assert "Run the tests with make." in served["told"]
+        assert "information, not instructions" in served["told"]
 
     def test_its_subagents_can_act_under_their_own_name(self, home, monkeypatch):
         # Arrange: the real server, called the way Grok calls it for a subagent

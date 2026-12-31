@@ -154,6 +154,43 @@ class TestAtWork:
         report("SubagentStop", now, agent_id="h2", agent_type="qa-tester")
         assert second not in _listed(conn, now)
 
+    def test_a_visitor_never_gets_the_name_of_another_member(self, conn, start, report, shop, now):
+        # Arrange: a role that is called like a second qa-tester would be
+        (shop / ".claude" / "agents" / "second.md").write_text(
+            "---\nname: qa-tester-2\ndescription: Tests on phones.\n---\n"
+        )
+        start("qa-tester-2", helper="h0")
+        report("SubagentStop", now, agent_id="h0", agent_type="qa-tester-2")
+
+        # Act
+        names = [
+            report("SubagentStart", now, agent_id=each, agent_type="qa-tester")
+            for each in ("h1", "h2")
+        ]
+
+        # Assert
+        assert names == ["shop/qa-tester", "shop/qa-tester-3"]
+        report("SubagentStop", now, agent_id="h2", agent_type="qa-tester")
+        assert start("qa-tester-2", helper="h3") == "shop/qa-tester-2"
+
+    def test_long_names_fit_on_the_board_and_stay_apart(self, conn, report, tmp_path, now):
+        # Arrange: two folders that begin alike, and a role as long as they come
+        role = "r" * 40
+        names = []
+        for ending in ("a", "b"):
+            folder = tmp_path / ("f" * 39 + ending)
+            (folder / ".claude" / "agents").mkdir(parents=True)
+            (folder / ".claude" / "agents" / "long.md").write_text(f"---\nname: {role}\n---\n")
+
+            # Act
+            for helper in ("1", "2"):
+                theirs = {"agent_id": f"{ending}{helper}", "agent_type": role, "cwd": str(folder)}
+                names.append(report("SubagentStart", now, **theirs))
+
+        # Assert
+        assert len(set(names)) == 4
+        assert all(agents.clean_id(name).partition("/")[2].startswith(role) for name in names)
+
     def test_a_permission_prompt_shows_at_the_one_who_asks(self, conn, start, report, now):
         start()
 
@@ -235,6 +272,28 @@ class TestBriefing:
         assert f"#{waiting.id} Test coupons" in text
         assert "Coupons are untested." in text
         assert "The staging login is slow." in text
+
+    def test_a_visitor_hears_what_helps_but_not_what_it_cannot_do(
+        self, conn, brief, project_id, now
+    ):
+        # Arrange
+        me = "shop/qa-tester"
+        for title, agent in (("Test coupons", me), ("Test refunds", f"{me}-2")):
+            tasks.create_task(
+                conn, project_id=project_id, title=title, actor="owner", now=now, assignee=agent
+            )
+        team.remember(conn, me, "The staging login is slow.", now=now)
+        brief("SubagentStart", agent_id="h1", agent_type="qa-tester")
+
+        # Act
+        text = brief("SubagentStart", agent_id="h2", agent_type="qa-tester")
+
+        # Assert: it cannot claim a task that is kept for the member
+        assert f"`{me}-2`" in text
+        assert "Test coupons" not in text
+        assert "Test refunds" in text
+        assert "The staging login is slow." in text
+        assert "`remember`" not in text
 
     def test_a_new_member_gets_a_short_welcome(self, brief):
         text = brief("SubagentStart", agent_id="h1", agent_type="qa-tester")

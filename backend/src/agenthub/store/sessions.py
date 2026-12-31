@@ -5,6 +5,7 @@ agents' plugins and therefore cannot import this package.
 """
 
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -21,6 +22,30 @@ class LiveSession:
     shown: AgentSession
 
 
+_Program = tuple[int | None, str | None]
+
+
+def _program(row: sqlite3.Row) -> _Program:
+    return row["pid"], row["pid_started"]
+
+
+def _is_here(row: sqlite3.Row, *, now: datetime, hosted: Counter[_Program]) -> bool:
+    """Tell whether an open session is still there, as far as we can know."""
+    running = hook.is_running(row)
+    if running is False:
+        return False
+    if row["last_event_at"] >= to_iso(now - hook.FADES_AFTER[row["state"]]):
+        return True
+    # A terminal may be left open for days. But a program that serves several
+    # sessions says nothing about any one of them.
+    return (
+        running is True
+        and row["parent"] is None
+        and row["kind"] not in hook.SHARES_A_PROCESS
+        and hosted[_program(row)] == 1
+    )
+
+
 def live_sessions(conn: sqlite3.Connection, *, now: datetime) -> dict[str, LiveSession]:
     """Return the sessions that are open right now, with the helpers in them.
 
@@ -31,14 +56,11 @@ def live_sessions(conn: sqlite3.Connection, *, now: datetime) -> dict[str, LiveS
     Returns:
         The latest open session per agent name.
     """
-    rows = [
-        row
-        for row in conn.execute(
-            "SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY last_event_at"
-        ).fetchall()
-        if row["last_event_at"] >= to_iso(now - hook.FADES_AFTER[row["state"]])
-        and not hook.program_is_gone(row)
-    ]
+    unfinished = conn.execute(
+        "SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY last_event_at"
+    ).fetchall()
+    hosted = Counter(_program(row) for row in unfinished if row["parent"] is None)
+    rows = [row for row in unfinished if _is_here(row, now=now, hosted=hosted)]
     helpers: dict[str, list[Helper]] = {}
     for row in sorted(rows, key=lambda row: (row["started_at"], row["id"])):
         if row["role"] is not None:
@@ -70,14 +92,17 @@ def end_all(conn: sqlite3.Connection, *, kind: str, now: datetime) -> None:
     )
 
 
-def last_goodbyes(conn: sqlite3.Connection) -> dict[str, datetime]:
-    """Return when each agent last ended a session, by agent name."""
+def last_heard(conn: sqlite3.Connection) -> dict[str, datetime]:
+    """Return when each agent's sessions last gave a sign of life, by agent name.
+
+    That is the end of a session, or the last event of one that never ended.
+    """
     rows = conn.execute(
-        "SELECT agent, MAX(ended_at) AS ended_at FROM sessions"
-        " WHERE ended_at IS NOT NULL AND role IS NULL GROUP BY agent"
+        "SELECT agent, MAX(COALESCE(ended_at, last_event_at)) AS heard_at FROM sessions"
+        " WHERE role IS NULL GROUP BY agent"
     ).fetchall()
-    ended = ((row["agent"], from_iso(row["ended_at"])) for row in rows)
-    return {agent: moment for agent, moment in ended if moment is not None}
+    heard = ((row["agent"], from_iso(row["heard_at"])) for row in rows)
+    return {agent: moment for agent, moment in heard if moment is not None}
 
 
 def _activity(row: sqlite3.Row) -> Activity | None:

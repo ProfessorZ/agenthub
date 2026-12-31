@@ -22,6 +22,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -83,10 +84,14 @@ FADES_AFTER: Mapping[str, timedelta] = {
 # These have no event for the end of a session, and may run several in one
 # process. So the process being there does not mean that the session is.
 _NEVER_SAY_GOODBYE = frozenset({"antigravity"})
+# OpenCode does have such an event, but its sessions share a server as well.
+SHARES_A_PROCESS = _NEVER_SAY_GOODBYE | {"opencode"}
 _FORGET_AFTER = timedelta(days=30)
 
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "fish"})
 _MAX_FOLDER_LENGTH = 40
+# The board refuses longer names (agenthub.store.agents).
+_MAX_NAME_LENGTH = 80
 
 # A role is a file name and part of a name on the board.
 _ROLE = re.compile(r"[\w][\w.-]{0,39}")
@@ -151,12 +156,16 @@ def _find_process_with_ps(pid: int) -> Process | None:
 
 def _agent_process() -> Process | None:
     """Find the agent that runs this hook, looking past a shell in between."""
-    process = find_process(os.getppid())
-    for _ in range(3):
-        if process is None or process.name not in _SHELLS:
-            break
-        process = find_process(process.parent)
-    return process
+    try:
+        process = find_process(os.getppid())
+        for _ in range(3):
+            if process is None or process.name not in _SHELLS:
+                break
+            process = find_process(process.parent)
+        return process
+    except (OSError, subprocess.SubprocessError):
+        # The event counts for more than knowing who sent it.
+        return None
 
 
 def _is_repository(path: str) -> bool:
@@ -288,21 +297,20 @@ def _identity(process: Process) -> str:
     return f"{_process_space()}/{process.started}"
 
 
-def _is_running(row: sqlite3.Row) -> bool | None:
-    """Tell whether the agent behind a session still runs; None if we cannot know."""
+def is_running(row: sqlite3.Row) -> bool | None:
+    """Tell whether the agent behind a stored session still runs; None if we cannot know."""
     if row["pid"] is None or row["pid_started"].rpartition("/")[0] != _process_space():
         return None
-    process = find_process(row["pid"])
+    try:
+        process = find_process(row["pid"])
+    except (OSError, subprocess.SubprocessError):
+        # On macOS `ps` does the looking, and that can fail or take too long.
+        return None
     return process is not None and _identity(process) == row["pid_started"]
 
 
-def program_is_gone(row: sqlite3.Row) -> bool:
-    """Tell whether the agent behind a stored session has certainly stopped running."""
-    return _is_running(row) is False
-
-
 def _holds_its_name(row: sqlite3.Row, now: datetime) -> bool:
-    running = _is_running(row)
+    running = is_running(row)
     if running is False:
         return False
     if row["kind"] in _NEVER_SAY_GOODBYE or row["parent"] is not None:
@@ -320,6 +328,10 @@ def _pick_name(
     sessions that run at the same time need to be told apart.
     """
     taken = {row["agent"] for row in conn.execute("SELECT agent FROM agent_tokens")}
+    # A member's name stays its own while it is away: a second "qa-tester" must
+    # not get the tasks and messages of a role that is called "qa-tester-2".
+    members = conn.execute("SELECT id FROM agents WHERE team IS NOT NULL AND id != ?", (base,))
+    taken.update(row["id"] for row in members)
     others = conn.execute(
         "SELECT * FROM sessions WHERE ended_at IS NULL AND id != ?", (key,)
     ).fetchall()
@@ -350,20 +362,29 @@ def _open(
     keep_state: bool = False,
     parent: str | None = None,
     role: str | None = None,
-) -> str:
+) -> str | None:
     """Start or resume a session and return its name on the board.
 
     A helper has a role instead of a name: it is not somebody to leave a task
     or a message for. The board shows it with the session in `parent`.
+
+    Returns:
+        The name, or None if the session has ended in the meantime.
     """
+    stamp = _iso(now)
     known = conn.execute("SELECT * FROM sessions WHERE id = ?", (key,)).fetchone()
+    if known is not None and max(known["last_event_at"], known["ended_at"] or "") > stamp:
+        # Hooks run side by side, and one for a later event was here first.
+        return None if known["ended_at"] is not None else str(known["agent"])
     if keep_state and known is not None and known["ended_at"] is None:
-        state = known["state"]
+        state, folder = known["state"], known["folder"]
     name = ""
     if role is None:
-        previous = None if known is None else known["agent"]
+        # In another folder it is a newcomer. Its old name comes with the tasks
+        # and messages of the project that it left.
+        stays = known is not None and known["folder"] == folder
+        previous = known["agent"] if stays else None
         name = _pick_name(conn, key=key, base=base, previous=previous, now=now)
-    stamp = _iso(now)
     conn.execute(
         "INSERT OR REPLACE INTO sessions (id, agent, kind, folder, state, started_at,"
         " last_event_at, ended_at, pid, pid_started, parent, role)"
@@ -402,6 +423,17 @@ def _place_in_team(payload: Mapping[str, object]) -> tuple[str, str, str] | None
         return None
     team = "home" if root == os.path.expanduser("~") else plain_name(root)
     return team, role, purpose
+
+
+def _member_name(team: str, role: str) -> str:
+    """Name a member of a team, leaving room for a number behind it."""
+    room = _MAX_NAME_LENGTH - len("/-999") - len(role)
+    if len(team) > room:
+        # The role stays whole, because agents start a member by that name. The
+        # mark keeps two folders apart that begin alike.
+        mark = f"-{zlib.crc32(team.encode()):08x}"
+        team = team[: room - len(mark)] + mark
+    return f"{team}/{role}"
 
 
 def _helper_role(payload: Mapping[str, object]) -> str:
@@ -443,12 +475,13 @@ def _open_helper(
             name = None
         else:
             team, role, purpose = place
-            member, stamp = f"{team}/{role}", _iso(now)
+            member, stamp = _member_name(team, role), _iso(now)
             name = start(base=member, folder=team)
             conn.execute(
                 "INSERT INTO agents (id, kind, description, first_seen_at, last_seen_at, team)"
                 " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET"
-                " kind = excluded.kind, last_seen_at = excluded.last_seen_at, team = excluded.team,"
+                " kind = excluded.kind, team = excluded.team,"
+                " last_seen_at = MAX(last_seen_at, excluded.last_seen_at),"
                 # The owner may have put it in better words.
                 " description = COALESCE(NULLIF(description, ''), excluded.description)",
                 (member, kind, purpose, stamp, stamp, team),
@@ -573,6 +606,15 @@ def record(
         # But it proves that there is one, which is waiting for its result.
         state, activity = _WORKING, None
 
+    if event == "SessionEnd" and payload.get("reason") == "moved":
+        # From the plugin in OpenCode's old folder. The one in the new folder may
+        # have reported the session already, and then it has not ended.
+        conn.execute(
+            "UPDATE sessions SET ended_at = ?, last_event_at = ?"
+            " WHERE id = ? AND folder = ? AND last_event_at <= ?",
+            (stamp, stamp, key, _project_folder(str(payload.get("cwd") or os.getcwd())), stamp),
+        )
+        return None
     if event == "SessionEnd":
         conn.execute(
             "UPDATE sessions SET ended_at = ?, last_event_at = ? WHERE id = ?", (stamp, stamp, key)
@@ -593,7 +635,12 @@ def record(
         if ended and not starting and event != "UserPromptSubmit":
             # A background hook that finished after the session did.
             return None
-        folder = _project_folder(str(payload.get("cwd") or os.getcwd()))
+        # Only a start tells the model its name, so until then that has to stay.
+        folder = (
+            _project_folder(str(payload.get("cwd") or os.getcwd()))
+            if starting or known is None
+            else known["folder"]
+        )
         conn.execute("BEGIN IMMEDIATE")
         try:
             name = _open(
@@ -730,10 +777,11 @@ def introduction(name: str) -> str:
     )
 
 
-def _notes(conn: sqlite3.Connection, agent: str) -> list[str]:
+def _notes(conn: sqlite3.Connection, *names: str) -> list[str]:
+    marks = ",".join("?" * len(names))
     rows = conn.execute(
-        "SELECT text FROM memories WHERE agent = ? ORDER BY id DESC LIMIT ?",
-        (agent, _MOST_BRIEFED_NOTES),
+        f"SELECT text FROM memories WHERE agent IN ({marks}) ORDER BY id DESC LIMIT ?",
+        (*names, _MOST_BRIEFED_NOTES),
     ).fetchall()
     if not rows:
         return []
@@ -764,16 +812,39 @@ def _work(conn: sqlite3.Connection, member: str) -> list[str]:
     return lines
 
 
-def _brief(conn: sqlite3.Connection, name: str, *, member: str | None) -> str:
+def _role_of(conn: sqlite3.Connection, name: str) -> str:
+    """Return the member whose role a subagent fills.
+
+    That is the subagent itself, unless there was one at work already. Then it
+    has a number behind the member's name, and is no member.
+    """
+    is_member = conn.execute(
+        "SELECT 1 FROM agents WHERE id = ? AND team IS NOT NULL", (name,)
+    ).fetchone()
+    return name if is_member else name.rpartition("-")[0]
+
+
+def briefing(conn: sqlite3.Connection, name: str, *, member: str | None = None) -> str:
     """Write what a session or subagent hears when it starts.
 
     Args:
-        conn: Board database connection.
+        conn: Board database connection, with `sqlite3.Row` rows.
         name: Its name on the board.
-        member: The team member it stands in for, if it is a subagent.
+        member: The team member whose role it fills, if it is a subagent.
+
+    Returns:
+        The text for the model.
     """
     if member is None:
         return "\n".join([introduction(name), *_notes(conn, name)])
+    if name != member:
+        # It cannot claim what is kept for the member, and what it remembers
+        # would not reach the member either. What the member knows does help.
+        welcome = (
+            f"Agenthub: you are `{name}`, because `{member}` is already at work. If you have the"
+            f' agenthub tools, pass agent="{name}" on every call. Your assignment comes first.'
+        )
+        return "\n".join([welcome, *_work(conn, name), *_notes(conn, name, member)])
     welcome = (
         f"Agenthub: you are `{name}`, on this project's permanent team. If you have the agenthub"
         f' tools, pass agent="{name}" on every call, and use `remember` for what you should know'
@@ -819,9 +890,7 @@ def _report(database: str, *, kind: str, event: Mapping[str, object], now: datet
         if name is None:
             return None
         is_helper = payload["hook_event_name"] == "SubagentStart"
-        # A second one at the same time has a number after its name.
-        member = f"{name.partition('/')[0]}/{payload['agent_type']}" if is_helper else None
-        return _brief(conn, name, member=member)
+        return briefing(conn, name, member=_role_of(conn, name) if is_helper else None)
     finally:
         conn.close()
 

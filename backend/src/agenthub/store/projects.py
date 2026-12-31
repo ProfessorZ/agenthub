@@ -31,10 +31,10 @@ def _folders(project_id: str, repo_url: str | None) -> list[str]:
     """
     # The last part of a URL, of a path, or of the short form "host:shop.git".
     last = re.split(r"[/:\\]", (repo_url or "").strip().rstrip("/\\"))[-1].removesuffix(".git")
-    if not last:
-        return [project_id]
-    # Tidied up like the hooks do it, or the two would not compare equal.
-    return list(dict.fromkeys([project_id, hook.plain_name(last).lower()]))
+    # Tidied up like the hooks do it, or the two would not compare equal. They
+    # also cut long names short, and an id can be longer than that.
+    names = [hook.plain_name(name).lower() for name in (project_id, last) if name]
+    return list(dict.fromkeys([project_id, *names]))
 
 
 def _project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:

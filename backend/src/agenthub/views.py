@@ -110,10 +110,12 @@ def project_overview(conn: sqlite3.Connection, project_id: str, now: datetime) -
         agents=[
             agent
             for agent in agents.list_agents(conn, now=now)
+            if (agent.current_project_id == project_id and agent.online)
             # Also the members of its team who are not here now: work can be
             # kept for them.
-            if (agent.current_project_id == project_id and agent.online)
             or (agent.team is not None and agent.team.lower() in project.folders)
+            # And whoever works in its folder without using the board.
+            or (agent.session is not None and agent.session.folder.lower() in project.folders)
         ],
         recent_events=events.list_events(conn, project_id=project_id, limit=15),
     )

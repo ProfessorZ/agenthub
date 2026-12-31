@@ -65,6 +65,36 @@ def test_a_local_repository_is_named_the_way_its_sessions_name_it(
     assert folder.lower() in project.folders
 
 
+def test_a_very_long_name_still_finds_its_folder(conn: sqlite3.Connection, now: datetime):
+    # Arrange: the hooks cut folder names short, but an id can be longer
+    name = "the-shop-with-the-longest-name-in-the-whole-wide-world"
+    project = projects.create_project(conn, name=name, description="", actor="owner", now=now)
+
+    # Act and assert
+    assert project.folders == [name, hook.plain_name(f"/work/{name}")]
+
+
+def test_the_overview_lists_who_works_in_the_folder(conn: sqlite3.Connection, now: datetime):
+    # Arrange: known from its hooks only, because it never used the board
+    projects.create_project(
+        conn,
+        name="Corner Shop",
+        description="",
+        actor="owner",
+        now=now,
+        repo_url="https://github.com/me/shop",
+    )
+    for session, folder in (("s1", "Shop"), ("s2", "elsewhere")):
+        payload = {"session_id": session, "hook_event_name": "SessionStart", "cwd": f"/w/{folder}"}
+        hook.record(conn, kind="claude", payload=payload, now=now)
+
+    # Act
+    overview = views.project_overview(conn, "corner-shop", now)
+
+    # Assert
+    assert [agent.id for agent in overview.agents] == ["claude@Shop"]
+
+
 def test_a_changed_repository_counts_at_once(
     conn: sqlite3.Connection, project_id: str, now: datetime
 ):

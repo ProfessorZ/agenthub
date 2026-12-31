@@ -311,7 +311,10 @@ def _mcp_stdio_command(args: argparse.Namespace, settings: Settings) -> int:
         # Only a default: the session's subagents use the same server, under
         # their own names.
         caller = Caller(Role.SHARED, name)
-        greeting = hook.introduction(name) if name is not None else ""
+        if name is not None:
+            # Grok's hook cannot tell the model anything when a session starts.
+            with db.connect(settings.db_path, settings.busy_timeout_ms) as conn:
+                greeting = hook.briefing(conn, name)
     notifier = Notifier.from_settings(settings)
     server = build_server(settings, notifier=notifier, greeting=greeting)
     with as_caller(caller):

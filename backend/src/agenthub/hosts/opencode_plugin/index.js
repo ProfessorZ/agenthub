@@ -70,8 +70,8 @@ const createReporter = (ctx) => {
   let queue = Promise.resolve()
 
   // One at a time, so that the board learns of the events in the order they happened.
-  const send = (session, event) => {
-    const payload = { hook_event_name: event, session_id: session.id, cwd: session.cwd }
+  const send = (session, event, reason) => {
+    const payload = { hook_event_name: event, session_id: session.id, cwd: session.cwd, reason }
     queue = queue.then(() => runHook(payload))
     return queue
   }
@@ -125,16 +125,19 @@ const createReporter = (ctx) => {
     return send(session, "SessionEnd")
   }
 
+  /** Count someone out: the session itself or a helper in it. */
+  const settle = ({ busy, waiting }, id) => {
+    busy.delete(id)
+    // A permission request that was interrupted never gets an answer.
+    for (const [request, asker] of waiting) if (asker === id) waiting.delete(request)
+  }
+
   const update = (session, id, { type, data }) => {
     const { busy, waiting } = session
     if (ASKED.includes(type)) waiting.set(data.id ?? data.form.id, id)
     else if (ANSWERED.includes(type)) waiting.delete(data.requestID ?? data.id)
     else if (!FINISHED.includes(type)) busy.add(id)
-    else {
-      busy.delete(id)
-      // A permission request that was interrupted never gets an answer.
-      for (const [request, asker] of waiting) if (asker === id) waiting.delete(request)
-    }
+    else settle(session, id)
   }
 
   /** Tell the board how the session is doing: its helpers count as much as itself. */
@@ -158,13 +161,23 @@ const createReporter = (ctx) => {
       const id = data.sessionID ?? data.form?.sessionID
       if (GONE.includes(type)) {
         // OpenCode cannot look up a deleted session, but its own copy still has it here.
-        if (sessions.has(id)) end(sessions.get(id))
+        if (sessions.has(id)) return void end(sessions.get(id))
+        // A helper that is gone cannot finish any more, so its session must not wait for it.
+        const involves = ({ busy, waiting }) => busy.has(id) || [...waiting.values()].includes(id)
+        for (const session of [...sessions.values()].filter(involves)) {
+          settle(session, id)
+          report(session)
+        }
         return
       }
       if (MOVED.includes(type)) {
-        // The copy for the new folder takes over with the next event.
+        // The copy for the new folder takes over with the next event. If it was faster, the hook
+        // sees that the session is in another folder by now, and leaves it alone.
         roots.clear()
+        const session = sessions.get(id)
+        if (session === undefined) return
         forget(id)
+        send(session, "SessionEnd", "moved")
         return
       }
       const session = await track(id)

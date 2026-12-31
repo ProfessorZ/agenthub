@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -183,6 +184,29 @@ class TestNames:
         listed = agents.list_agents(conn, now=later + timedelta(minutes=1))
         assert {agent.id for agent in listed} == {"antigravity@shop", "antigravity@shop-2"}
 
+    def test_a_session_that_moved_to_another_folder_gets_a_name_there(self, conn, report, now):
+        # Arrange: its old name comes with the tasks and messages of the old project
+        report("SessionStart", now)
+
+        # Act
+        name = report("SessionStart", now + timedelta(minutes=1), cwd="/work/bakery")
+
+        # Assert
+        assert name == "claude@bakery"
+        assert _only_agent(conn, now + timedelta(minutes=1)).session.folder == "bakery"
+
+    def test_working_elsewhere_for_a_while_changes_nothing(self, conn, report, now):
+        # Its model goes by the name it heard at the start, and may hold tasks under it.
+        report("SessionStart", now)
+        report("UserPromptSubmit", now, cwd="/work/bakery")
+
+        name = report(
+            "SessionStart", now + timedelta(minutes=1), cwd="/work/bakery", source="compact"
+        )
+
+        assert name == "claude@shop"
+        assert _only_agent(conn, now + timedelta(minutes=1)).session.folder == "shop"
+
     def test_never_takes_a_name_protected_by_a_personal_token(self, conn, report, now):
         agent_tokens.issue(conn, "claude@shop", now=now)
 
@@ -241,6 +265,43 @@ class TestState:
 
         assert agents.list_agents(conn, now=now + timedelta(seconds=7)) == []
 
+    @pytest.mark.parametrize("late", ["UserPromptSubmit", "SessionStart"])
+    def test_a_late_prompt_or_start_does_not_reopen_one_either(self, conn, report, now, late):
+        report("SessionStart", now)
+        report("SessionEnd", now + timedelta(seconds=5))
+
+        assert report(late, now + timedelta(seconds=4)) is None
+
+        assert agents.list_agents(conn, now=now + timedelta(seconds=7)) == []
+
+    def test_a_late_start_does_not_turn_back_the_clock(self, conn, report, now):
+        # Arrange: the turn is over by the time the start gets through
+        report("UserPromptSubmit", now + timedelta(seconds=1))
+        report("Stop", now + timedelta(seconds=5))
+
+        # Act: it still has to tell the model its name
+        name = report("SessionStart", now)
+        report("PostToolUse", now + timedelta(seconds=4))
+
+        # Assert
+        assert name == "claude@shop"
+        assert _only_agent(conn, now + timedelta(seconds=6)).session.state is SessionState.IDLE
+
+    def test_moving_away_ends_the_session_only_in_the_old_folder(self, conn, report, now):
+        # Arrange
+        old = {"reason": "moved"}
+        report("SessionStart", now, kind="opencode")
+
+        # Act: once the plugin in the old folder is first, once the one in the new
+        report("SessionEnd", now + timedelta(seconds=1), kind="opencode", **old)
+        between = agents.list_agents(conn, now=now + timedelta(seconds=1))
+        report("SessionStart", now + timedelta(seconds=2), kind="opencode", cwd="/work/bakery")
+        report("SessionEnd", now + timedelta(seconds=3), kind="opencode", **old)
+
+        # Assert
+        assert between == []
+        assert _only_agent(conn, now + timedelta(seconds=3)).id == "opencode@bakery"
+
     def test_a_helper_finishing_a_tool_does_not_wake_its_session(self, conn, report, now):
         report("UserPromptSubmit", now)
         report("Stop", now + timedelta(seconds=1))
@@ -297,6 +358,27 @@ class TestOnTheBoard:
         assert not agent.online
         assert agent.session is None
 
+    def test_an_agent_that_left_was_last_seen_when_its_session_ended(self, conn, report, now):
+        # Arrange: it used the board only at the beginning of a long day
+        report("SessionStart", now)
+        agents.touch(conn, "claude@shop", now)
+        ended = now + timedelta(hours=8)
+
+        # Act
+        report("SessionEnd", ended)
+
+        # Assert
+        assert _only_agent(conn, ended + timedelta(hours=1)).last_seen_at == ended
+
+    def test_an_agent_that_fell_silent_was_last_seen_at_its_last_event(self, conn, report, now):
+        report("SessionStart", now)
+        agents.touch(conn, "claude@shop", now)
+        report("UserPromptSubmit", now + timedelta(hours=2))
+
+        agent = _only_agent(conn, now + timedelta(hours=9))
+
+        assert (agent.session, agent.last_seen_at) == (None, now + timedelta(hours=2))
+
     def test_checking_in_does_not_move_an_agent_to_a_later_desk(self, conn, report, now):
         # Desks are ordered by first_seen_at.
         report("SessionStart", now)
@@ -321,6 +403,47 @@ class TestOnTheBoard:
         monkeypatch.setattr(hook, "find_process", lambda pid: None)
 
         assert agents.list_agents(conn, now=now + timedelta(seconds=5)) == []
+
+    def test_a_terminal_left_open_stays_as_long_as_its_program_runs(
+        self, conn, report, monkeypatch, now
+    ):
+        running = hook.Process(pid=4242, parent=1, name="claude", started="100")
+        monkeypatch.setattr(hook, "find_process", lambda pid: running)
+
+        report("SessionStart", now, process=running)
+
+        assert _only_agent(conn, now + timedelta(days=2)).session is not None
+
+    @pytest.mark.parametrize(("kind", "sessions"), [("codex", 2), ("opencode", 1)])
+    def test_a_program_that_serves_several_sessions_keeps_none_of_them(
+        self, conn, report, monkeypatch, now, kind, sessions
+    ):
+        # Whether any one of them is still open is more than the program can tell.
+        server = hook.Process(pid=4242, parent=1, name="server", started="100")
+        monkeypatch.setattr(hook, "find_process", lambda pid: server)
+
+        for number in range(sessions):
+            report("SessionStart", now, session=f"s{number}", kind=kind, process=server)
+
+        assert len(agents.list_agents(conn, now=now)) == sessions
+        assert agents.list_agents(conn, now=now + timedelta(hours=2)) == []
+
+    @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("ps", 1), OSError("no ps")])
+    def test_a_program_that_cannot_be_looked_up_is_not_gone(
+        self, conn, report, monkeypatch, now, error
+    ):
+        # Arrange
+        report("SessionStart", now, process=hook.Process(4242, 1, "claude", "100"))
+
+        def fail(pid: int) -> None:
+            raise error
+
+        # Act
+        monkeypatch.setattr(hook, "find_process", fail)
+
+        # Assert
+        assert _only_agent(conn, now).online
+        assert hook._agent_process() is None
 
     def test_a_board_in_a_container_does_not_declare_programs_outside_it_gone(
         self, conn, report, monkeypatch, now

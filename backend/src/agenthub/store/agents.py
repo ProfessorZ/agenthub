@@ -155,13 +155,14 @@ def _last_results(conn: sqlite3.Connection) -> dict[str, LastResult]:
 
 
 def _with_session(
-    agent: Agent, session: sessions.LiveSession | None, goodbye: datetime | None
+    agent: Agent, session: sessions.LiveSession | None, heard: datetime | None
 ) -> Agent:
     """Combine what an agent did on the board with what its hooks reported."""
     if session is None:
-        # Whoever said goodbye is gone, however recently it used the board.
-        left = goodbye is not None and goodbye >= agent.last_seen_at
-        return agent.model_copy(update={"online": agent.online and not left})
+        if heard is None or heard < agent.last_seen_at:
+            return agent
+        # Its session is over, so it is gone, however recently it used the board.
+        return agent.model_copy(update={"online": False, "last_seen_at": heard})
     reported = session.shown
     return agent.model_copy(
         update={
@@ -213,13 +214,13 @@ def list_agents(
     """
     held = _held_tasks(conn)
     live = sessions.live_sessions(conn, now=now)
-    goodbyes = sessions.last_goodbyes(conn)
+    heard = sessions.last_heard(conn)
     rows = conn.execute("SELECT * FROM agents").fetchall()
     known = [
         _with_session(
             _agent(row, held.get(row["id"], []), now, window),
             live.get(row["id"]),
-            goodbyes.get(row["id"]),
+            heard.get(row["id"]),
         )
         for row in rows
     ]
