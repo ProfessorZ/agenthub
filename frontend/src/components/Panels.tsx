@@ -223,6 +223,9 @@ const KIND_LABEL: Record<Agent["kind"], string> = {
   cursor: "Cursor",
   copilot: "Copilot",
   gemini: "Gemini",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+  grok: "Grok",
   human: "You",
   other: "Agent",
 };
@@ -248,7 +251,7 @@ export const Rail = ({ agents, events, onOpenTask, onManageTokens }: RailProps) 
           </button>
         </h3>
         {workers.length === 0 ? (
-          <p className="empty">No agent has checked in yet. Connect one with the MCP endpoint.</p>
+          <p className="empty">Nobody here yet. Run <code>agenthub setup</code> to connect the agents on this machine.</p>
         ) : (
           <ul className="plain agents">
             {workers.map((agent) => (

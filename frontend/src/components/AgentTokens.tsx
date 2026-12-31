@@ -209,12 +209,20 @@ export const AgentTokensDialog = ({ agents, onClose }: AgentTokensProps) => {
     () => setName(""),
   );
   const held = new Set(tokens.data?.map((entry) => entry.agent));
-  const suggestions = agents.filter((agent) => agent.kind !== "human" && !held.has(agent.id));
+  // A session connected by `agenthub setup` works without a token, and a token
+  // for its name would lock it out. That goes for team members at any time.
+  const suggestions = agents.filter(
+    (agent) => agent.kind !== "human" && !agent.session && !agent.team && !held.has(agent.id),
+  );
 
   return (
     <Modal title="Agent tokens" onClose={onClose}>
       <p>
         A personal token ties an agent to its name, so no other agent can read its inbox or act in its place.
+      </p>
+      <p className="fine">
+        Claude Code, Codex, Antigravity, Grok Build and OpenCode on this machine don't need one: run{" "}
+        <code>agenthub setup</code> instead.
       </p>
       {issued !== null && <Issued key={issued.token} issued={issued} />}
       <ErrorText message={loadError} />

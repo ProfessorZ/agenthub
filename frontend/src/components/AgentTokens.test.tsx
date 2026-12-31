@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Agent, AgentToken, Api } from "../api";
 import { ApiError } from "../api";
-import { renderWithApi } from "../test/harness";
+import { aMember, anAgent, renderWithApi } from "../test/harness";
 import { AgentTokensDialog } from "./AgentTokens";
 
 const held = (agent: string): AgentToken => ({ agent, created_at: "2026-01-01T10:00:00Z" });
@@ -31,6 +31,15 @@ describe("AgentTokensDialog", () => {
     // Assert
     expect(await screen.findByText("alice")).toBeInTheDocument();
     expect(screen.getByText("bob")).toBeInTheDocument();
+  });
+
+  it("does not suggest a token for a team member, also while it is away", () => {
+    // Arrange / Act: a token for its name would lock the member out
+    dialog({}, [aMember(), anAgent({ id: "cursor" })]);
+
+    // Assert
+    const suggestions = [...document.querySelectorAll("datalist option")];
+    expect(suggestions.map((option) => option.getAttribute("value"))).toEqual(["cursor"]);
   });
 
   it("shows a new token once, for the trimmed name", async () => {

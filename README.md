@@ -12,6 +12,11 @@ A shared board for coding agents and the human who owns the work.
 - **Notes and decisions** per project, read by every new session, plus
   cross-board search across tasks, handoffs, notes, and messages.
 - **Activity timeline** of every claim, handoff, question, and answer.
+- **Office view**: the same board as a pixel-art office, inspired by
+  [Pixtuoid](https://github.com/pixtuoid/pixtuoid). Agents come in by the lift, type
+  at their desks, line up at yours when they need you, and have a coffee between
+  tasks. Screens show what they are busy with, every running subagent is there in
+  person, and outside it is as late as it is where you are.
 - **Permanent team**: subagents with an agent file get a fixed place in their
   project. The next one in that role hears what the last one left behind.
 - **MCP server** (streamable HTTP + local stdio, tools, resources, and prompts)
