@@ -26,6 +26,8 @@ __all__ = ["HOSTS", "Host", "SetupError"]
 
 _COMMAND_TIMEOUT = 120
 _PROBE_SECONDS = 2
+# Where to reach a board that listens on every interface.
+_LOCAL_ADDRESS = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 
 
 def is_installed(host: Host) -> bool:
@@ -86,7 +88,10 @@ def running_board(settings: Settings) -> str | None:
         Its id (`db.board_id`); an empty string if it is too old to say; None if there
         is no board at the configured address.
     """
-    host = "127.0.0.1" if settings.host in {"0.0.0.0", "::"} else settings.host
+    host = _LOCAL_ADDRESS.get(settings.host, settings.host)
+    if ":" in host:
+        # An IPv6 address, which has to stand in brackets before a port.
+        host = f"[{host}]"
     try:
         with urllib.request.urlopen(
             f"http://{host}:{settings.port}/api/health", timeout=_PROBE_SECONDS
@@ -110,8 +115,11 @@ def board_link(settings: Settings, *, python: str) -> BoardLink:
     """Collect what a plugin needs to reach the board and agree with it."""
     defaults = Settings(data_dir=settings.data_dir, token="", agent_token="")
     env = {"AGENTHUB_DATA_DIR": str(settings.data_dir.resolve())}
-    if settings.owner != defaults.owner:
-        env["AGENTHUB_OWNER"] = settings.owner
+    # Whoever runs setup may not have set the variable that the server got. With
+    # the wrong name, an agent could act as the real owner.
+    owner = db.board_owner(settings.db_path) or settings.owner
+    if owner != defaults.owner:
+        env["AGENTHUB_OWNER"] = owner
     if settings.lease != defaults.lease:
         env["AGENTHUB_LEASE_MINUTES"] = str(int(settings.lease.total_seconds() // 60))
     return BoardLink(python=python, db_path=settings.db_path.resolve(), env=env)

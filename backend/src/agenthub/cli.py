@@ -291,6 +291,8 @@ def _name_of_session(settings: Settings, kind: str) -> str | None:
 
 def _mcp_stdio_command(args: argparse.Namespace, settings: Settings) -> int:
     """Expose the MCP server over stdio against the local board database."""
+    # The server knows best who the owner is, whatever this process was told.
+    settings = replace(settings, owner=db.board_owner(settings.db_path) or settings.owner)
     pinned: str | None = None
     if args.agent is not None:
         try:

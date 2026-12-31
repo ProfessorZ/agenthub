@@ -62,19 +62,25 @@ def _t3_code_links() -> Iterator[Path]:
         yield config / "plugins" / PLUGIN
 
 
+def _installed() -> Path:
+    return _config() / "plugins" / PLUGIN
+
+
 def _unlink_from_t3_code() -> None:
     for link in _t3_code_links():
-        # Only what setup made itself: a real folder there belongs to someone.
-        if link.is_symlink():
+        # Only what setup made itself: a real folder there belongs to someone,
+        # and so does a link to another place.
+        if link.is_symlink() and link.readlink() == _installed():
             link.unlink()
 
 
 def _link_to_t3_code() -> None:
     for link in _t3_code_links():
-        if link.exists():
+        # A link that leads nowhere does not "exist", but it is still there.
+        if link.exists() or link.is_symlink():
             continue
         link.parent.mkdir(exist_ok=True)
-        link.symlink_to(_config() / "plugins" / PLUGIN, target_is_directory=True)
+        link.symlink_to(_installed(), target_is_directory=True)
 
 
 def _install(run: Run, root: Path) -> None:

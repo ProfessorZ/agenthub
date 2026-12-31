@@ -12,6 +12,13 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS board (id TEXT NOT NULL);
 INSERT INTO board SELECT lower(hex(randomblob(6))) WHERE NOT EXISTS (SELECT 1 FROM board);
 
+-- What the server was last started with, for programs that use the database next
+-- to it, such as the board's tools in an agent's plugin.
+CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -226,6 +233,20 @@ def migrate(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
 
+def _read_value(path: Path, query: str) -> str | None:
+    """Read one value from a database that may not exist, or may be older."""
+    try:
+        # mode=ro: asking must not create an empty board.
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            row = conn.execute(query).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return None if row is None else str(row[0])
+
+
 def board_id(path: Path) -> str | None:
     """Read which board a database file holds.
 
@@ -235,16 +256,24 @@ def board_id(path: Path) -> str | None:
     Returns:
         The board's id, or None if there is no board that has one.
     """
-    try:
-        # mode=ro: asking must not create an empty board.
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-        try:
-            row = conn.execute("SELECT id FROM board").fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-    return None if row is None else str(row[0])
+    return _read_value(path, "SELECT id FROM board")
+
+
+def board_owner(path: Path) -> str | None:
+    """Read who owns the board in a database file, according to its server.
+
+    Args:
+        path: Location of the database file.
+
+    Returns:
+        The owner's name, or None if no server has noted it yet.
+    """
+    return _read_value(path, "SELECT value FROM settings WHERE name = 'owner'")
+
+
+def save_owner(conn: sqlite3.Connection, owner: str) -> None:
+    """Note who owns the board. Only for the server, which decides that."""
+    conn.execute("INSERT OR REPLACE INTO settings (name, value) VALUES ('owner', ?)", (owner,))
 
 
 @contextmanager

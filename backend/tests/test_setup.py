@@ -1,5 +1,6 @@
 """`agenthub setup`: what it writes, what it runs, and what it leaves alone."""
 
+import io
 import json
 import subprocess
 from collections.abc import Sequence
@@ -255,6 +256,72 @@ class TestConnecting:
         assert cli.main(["setup", "--yes"]) == 1
         assert "uv tool install" in capsys.readouterr().err
         assert runner.commands == []
+
+
+class TestWhoOwnsTheBoard:
+    """Agents may not use the owner's name, so the plugin has to know the right one."""
+
+    @pytest.fixture
+    def board(self, home, monkeypatch):
+        """A board whose server was started with a name that setup does not get."""
+        monkeypatch.setenv("AGENTHUB_OWNER", "sam")
+        create_app(load_settings())
+        monkeypatch.delenv("AGENTHUB_OWNER")
+
+    def test_setup_asks_the_board(self, home, runner, board):
+        cli.main(["setup", "codex", "--yes"])
+
+        config = home / "data" / "plugins" / "codex" / "agenthub" / ".mcp.json"
+        env = json.loads(config.read_text())["mcpServers"]["agenthub"]["env"]
+        assert env["AGENTHUB_OWNER"] == "sam"
+
+    def test_the_tools_ask_it_again_each_time(self, home, board, monkeypatch):
+        # The owner can have changed since the plugin was installed.
+        seen = {}
+
+        class Server:
+            async def run_stdio_async(self) -> None:
+                pass
+
+        def build(settings, **_):
+            seen["owner"] = settings.owner
+            return Server()
+
+        monkeypatch.setattr(cli, "build_server", build)
+        monkeypatch.setenv("AGENTHUB_OWNER", "somebody-else")
+
+        cli.main(["mcp"])
+
+        assert seen["owner"] == "sam"
+
+
+class TestFindingTheRunningBoard:
+    @pytest.mark.parametrize(
+        ("listens_on", "asked_at"),
+        [
+            ("127.0.0.1", "127.0.0.1"),
+            ("0.0.0.0", "127.0.0.1"),
+            ("::1", "[::1]"),
+            ("::", "[::1]"),
+            ("board.local", "board.local"),
+        ],
+    )
+    def test_asks_at_an_address_that_works(self, tmp_path, monkeypatch, listens_on, asked_at):
+        # Arrange
+        asked = []
+
+        def answer(url: str, timeout: float) -> io.BytesIO:
+            asked.append(url)
+            return io.BytesIO(b'{"status": "ok", "board": "b1"}')
+
+        monkeypatch.setattr("urllib.request.urlopen", answer)
+        env = {"AGENTHUB_DATA_DIR": str(tmp_path), "AGENTHUB_HOST": listens_on}
+
+        # Act
+        board = setup.running_board(load_settings(env))
+
+        # Assert
+        assert (board, asked) == ("b1", [f"http://{asked_at}:8787/api/health"])
 
 
 class TestWhichBoard:

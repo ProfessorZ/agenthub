@@ -181,6 +181,24 @@ class TestAntigravity:
 
         assert theirs.is_dir()
 
+    @pytest.mark.parametrize("target", ["my-own-agenthub", "gone"])
+    def test_leaves_a_link_in_t3_code_that_is_not_its_own(self, home, use, target):
+        # Arrange
+        use(FakeAgent())
+        (home / "my-own-agenthub").mkdir()
+        theirs = home / ".t3/userdata/providers/antigravity/ac0a/config/plugins/agenthub"
+        theirs.parent.mkdir(parents=True)
+        theirs.symlink_to(home / target)
+
+        # Act
+        code = cli.main(["setup", "antigravity", "--yes"])
+        cli.main(["setup", "antigravity", "--remove", "--yes"])
+
+        # Assert
+        assert code == 0
+        assert theirs.readlink() == home / target
+
+
 class TestToolsOfOneSession:
     """`agenthub mcp --session-of grok`, which Grok starts once per session."""
 
