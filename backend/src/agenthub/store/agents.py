@@ -5,7 +5,8 @@ from datetime import datetime, timedelta
 
 from agenthub.db import from_iso, to_iso
 from agenthub.errors import InvalidError
-from agenthub.models import Agent, AgentKind, TaskStatus
+from agenthub.models import Agent, AgentKind, LastResult, TaskStatus
+from agenthub.store import sessions
 from agenthub.store.events import SYSTEM_ACTOR
 
 # An agent counts as online if it touched the board this recently. Coding
@@ -69,6 +70,7 @@ def _agent(row: sqlite3.Row, task_ids: list[int], now: datetime, window: timedel
         last_seen_at=last_seen_at,
         online=now - last_seen_at <= window,
         current_task_ids=task_ids,
+        team=row["team"],
     )
 
 
@@ -116,7 +118,9 @@ def touch(
         " ON CONFLICT(id) DO UPDATE SET"
         " last_seen_at = excluded.last_seen_at,"
         " kind = COALESCE(?, kind),"
-        " description = COALESCE(?, description),"
+        # A team member keeps its purpose, whatever a session says it is up to.
+        " description = CASE WHEN team IS NULL THEN COALESCE(?, description)"
+        " ELSE description END,"
         " current_project_id = COALESCE(?, current_project_id)",
         (
             cleaned,
@@ -134,10 +138,70 @@ def touch(
     return _agent(row, _held_tasks(conn).get(cleaned, []), now, PRESENCE_WINDOW)
 
 
+def _last_results(conn: sqlite3.Connection) -> dict[str, LastResult]:
+    # SQLite takes the other columns from the row that has the maximum.
+    rows = conn.execute(
+        "SELECT claimed_by, id, title, MAX(completed_at) AS completed_at FROM tasks"
+        " WHERE status = ? AND claimed_by IS NOT NULL AND completed_at IS NOT NULL"
+        " GROUP BY claimed_by",
+        (TaskStatus.DONE,),
+    ).fetchall()
+    return {
+        row["claimed_by"]: LastResult(
+            task_id=row["id"], title=row["title"], finished_at=row["completed_at"]
+        )
+        for row in rows
+    }
+
+
+def _with_session(
+    agent: Agent, session: sessions.LiveSession | None, goodbye: datetime | None
+) -> Agent:
+    """Combine what an agent did on the board with what its hooks reported."""
+    if session is None:
+        # Whoever said goodbye is gone, however recently it used the board.
+        left = goodbye is not None and goodbye >= agent.last_seen_at
+        return agent.model_copy(update={"online": agent.online and not left})
+    reported = session.shown
+    return agent.model_copy(
+        update={
+            "online": True,
+            "session": reported,
+            "first_seen_at": min(agent.first_seen_at, reported.started_at),
+            "last_seen_at": max(agent.last_seen_at, reported.last_event_at),
+        }
+    )
+
+
+def _kind(name: str) -> AgentKind:
+    # Hooks write to the database themselves, and a newer plugin may know an
+    # agent that this board does not.
+    try:
+        return AgentKind(name)
+    except ValueError:
+        return AgentKind.OTHER
+
+
+def _from_session(name: str, session: sessions.LiveSession, task_ids: list[int]) -> Agent:
+    """Describe an agent that has a session open but never used the board."""
+    reported = session.shown
+    return Agent(
+        id=name,
+        kind=_kind(session.kind),
+        description="",
+        current_project_id=None,
+        first_seen_at=reported.started_at,
+        last_seen_at=reported.last_event_at,
+        online=True,
+        current_task_ids=task_ids,
+        session=reported,
+    )
+
+
 def list_agents(
     conn: sqlite3.Connection, *, now: datetime, window: timedelta = PRESENCE_WINDOW
 ) -> list[Agent]:
-    """Return every known agent, most recently seen first.
+    """Return every known agent and open session, most recently seen first.
 
     Args:
         conn: Board database connection.
@@ -148,5 +212,27 @@ def list_agents(
         All agents with their presence and the tasks they currently hold.
     """
     held = _held_tasks(conn)
-    rows = conn.execute("SELECT * FROM agents ORDER BY last_seen_at DESC, id").fetchall()
-    return [_agent(row, held.get(row["id"], []), now, window) for row in rows]
+    live = sessions.live_sessions(conn, now=now)
+    goodbyes = sessions.last_goodbyes(conn)
+    rows = conn.execute("SELECT * FROM agents").fetchall()
+    known = [
+        _with_session(
+            _agent(row, held.get(row["id"], []), now, window),
+            live.get(row["id"]),
+            goodbyes.get(row["id"]),
+        )
+        for row in rows
+    ]
+    ids = {agent.id for agent in known}
+    visiting = [
+        _from_session(name, session, held.get(name, []))
+        for name, session in live.items()
+        if name not in ids
+    ]
+    results = _last_results(conn)
+    everyone = [
+        agent.model_copy(update={"last_result": results.get(agent.id)})
+        for agent in (*known, *visiting)
+    ]
+    by_id = sorted(everyone, key=lambda agent: agent.id)
+    return sorted(by_id, key=lambda agent: agent.last_seen_at, reverse=True)

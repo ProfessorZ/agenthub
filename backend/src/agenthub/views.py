@@ -9,6 +9,7 @@ from agenthub.errors import InvalidError
 from agenthub.models import (
     Agent,
     Event,
+    Memory,
     Message,
     Note,
     Project,
@@ -17,7 +18,7 @@ from agenthub.models import (
     Task,
     TaskStatus,
 )
-from agenthub.store import agents, comms, events, notes, projects, tasks
+from agenthub.store import agents, comms, events, notes, projects, tasks, team
 
 _OPEN_STATUSES = (TaskStatus.QUEUED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED)
 
@@ -51,6 +52,7 @@ class CheckIn(BaseModel):
     unread_messages: int
     your_open_questions: list[Question]
     projects: list[Project]
+    your_notes: list[Memory]
 
 
 class SearchResults(BaseModel):
@@ -108,7 +110,10 @@ def project_overview(conn: sqlite3.Connection, project_id: str, now: datetime) -
         agents=[
             agent
             for agent in agents.list_agents(conn, now=now)
-            if agent.current_project_id == project_id and agent.online
+            # Also the members of its team who are not here now: work can be
+            # kept for them.
+            if (agent.current_project_id == project_id and agent.online)
+            or (agent.team is not None and agent.team.lower() in project.folders)
         ],
         recent_events=events.list_events(conn, project_id=project_id, limit=15),
     )
@@ -136,6 +141,7 @@ def check_in(conn: sqlite3.Connection, agent: Agent, now: datetime) -> CheckIn:
             conn, asked_by=agent.id, status=QuestionStatus.OPEN
         ),
         projects=projects.list_projects(conn),
+        your_notes=team.memories(conn, agent.id),
     )
 
 

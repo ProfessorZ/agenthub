@@ -51,6 +51,9 @@ class AgentKind(StrEnum):
     CURSOR = "cursor"
     COPILOT = "copilot"
     GEMINI = "gemini"
+    OPENCODE = "opencode"
+    ANTIGRAVITY = "antigravity"
+    GROK = "grok"
     HUMAN = "human"
     OTHER = "other"
 
@@ -92,10 +95,70 @@ class Project(BaseModel):
     created_at: datetime
     task_counts: dict[TaskStatus, int]
     open_questions: int
+    # Lowercase names that a folder with this project in it may have. Sessions and
+    # teams only know their folder, and that is how they find their project.
+    folders: list[str]
+
+
+class SessionState(StrEnum):
+    """What an agent's session is doing, as its hooks report it."""
+
+    WORKING = "working"
+    IDLE = "idle"
+    NEEDS_YOU = "needs_you"
+
+
+class Activity(StrEnum):
+    """What the tool that an agent used last is for."""
+
+    EDIT = "edit"
+    RUN = "run"
+    READ = "read"
+    WEB = "web"
+    DELEGATE = "delegate"
+
+
+class Helper(BaseModel):
+    """A subagent without a place in the team, there for one assignment."""
+
+    id: str
+    role: str
+    state: SessionState
+    started_at: datetime
+    last_event_at: datetime
+    activity: Activity | None = None
+
+
+class AgentSession(BaseModel):
+    """An open session of an agent that `agenthub setup` connected."""
+
+    state: SessionState
+    folder: str
+    started_at: datetime
+    last_event_at: datetime
+    activity: Activity | None = None
+    helpers: list[Helper] = []
+
+
+class LastResult(BaseModel):
+    """The task an agent finished most recently."""
+
+    task_id: int
+    title: str
+    finished_at: datetime
+
+
+class Memory(BaseModel):
+    """A note an agent left for the next time it starts."""
+
+    id: int
+    agent: str
+    text: str
+    created_at: datetime
 
 
 class Agent(BaseModel):
-    """A participant that has acted on the board at least once."""
+    """A participant that has acted on the board, or has a session open."""
 
     id: str
     kind: AgentKind
@@ -105,6 +168,9 @@ class Agent(BaseModel):
     last_seen_at: datetime
     online: bool
     current_task_ids: list[int]
+    session: AgentSession | None = None
+    team: str | None = None
+    last_result: LastResult | None = None
 
 
 class AgentToken(BaseModel):

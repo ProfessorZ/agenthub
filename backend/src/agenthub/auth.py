@@ -65,7 +65,8 @@ class Caller:
 
     Attributes:
         role: Kind of token presented.
-        agent: Agent name a personal token is bound to; None for other roles.
+        agent: For an agent, the name its personal token is bound to. For a
+            shared caller, the name to assume when a call gives none.
     """
 
     role: Role
