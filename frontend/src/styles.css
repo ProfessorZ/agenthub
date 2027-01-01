@@ -21,6 +21,38 @@
   --body: "IBM Plex Sans", system-ui, sans-serif;
   --code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
+  /* The office scene: warm timber, whatever the board around it looks like. */
+  --wall: #e4d3bd;
+  --wall-trim: #a5825f;
+  --floor: #cfa274;
+  --floor-line: #ba8c5f;
+  --rug-a: #a8493d;
+  --rug-b: #c4694f;
+  --tile: #e9dfd0;
+  --tile-alt: #d8c9b4;
+  --desk: #a2683c;
+  --desk-light: #c78b57;
+  --desk-front: #7b4b2b;
+  --counter: #efe6da;
+  --sofa: #3f7480;
+  --sofa-seat: #528d99;
+  --lift: #b9c0c9;
+  --lift-line: #dfe4ea;
+  --leaf: #4f9a5c;
+  --lampshade: #e6c98f;
+  --paper-sheet: #fbf6ec;
+  --screen-off: #4a4650;
+  --px-outline: #33231f;
+  --px-eye: #241a1c;
+  --px-shoe: #40302c;
+  --px-shirt: #2f4fd8;
+  --px-mug: #b3402f;
+  --px-pot: #c97b52;
+  --px-snooze: #33231f;
+  --px-heart: #d64a5b;
+  --px-cat: #6b5a55;
+  --px-chair: #514650;
+
   --step--1: 0.8125rem;
   --step-0: 0.9375rem;
   --step-1: 1.125rem;
@@ -42,6 +74,32 @@
     --running: #8ea3ff;
     --done: #62c592;
     --danger: #ff8a80;
+
+    /* The office scene: the lights are down. */
+    --wall: #2f2624;
+    --wall-trim: #54402f;
+    --floor: #6b4e38;
+    --floor-line: #5b412e;
+    --rug-a: #6d322c;
+    --rug-b: #834336;
+    --tile: #57483d;
+    --tile-alt: #4b3d34;
+    --desk: #8b5a36;
+    --desk-light: #a87148;
+    --desk-front: #5d3a24;
+    --counter: #a89a89;
+    --sofa: #2f5963;
+    --sofa-seat: #3c6d78;
+    --lift: #757c86;
+    --lift-line: #979ea8;
+    --paper-sheet: #d9d0c1;
+    --screen-off: #2a2529;
+    --px-outline: #1d1412;
+    --px-shirt: #5b78f0;
+    --px-mug: #cf5a47;
+    --px-snooze: #f3e6d2;
+    --px-cat: #a08a80;
+    --px-chair: #3d353d;
   }
 }
 
@@ -791,6 +849,310 @@ ol.lane-list > li.held {
   overflow-wrap: anywhere;
 }
 
+/* Office: a pixel-art room. Sprites are sized in art pixels of --px each. */
+
+.office {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.office-room {
+  --px: 3px;
+  --cell-height: calc(var(--px) * 50);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/* Outside the windows it is as late as it is here. */
+.sky-night {
+  --sky: #0d1530;
+  --sky-low: #1a2550;
+  --cloud: transparent;
+  --star: #f3e9c6;
+  --skyline-far: #18214a;
+  --skyline: #0a1024;
+  --lights: #f0c96a;
+}
+.sky-dawn {
+  --sky: #8ea4d6;
+  --sky-low: #f4bf98;
+  --cloud: #f9dfd2;
+  --star: transparent;
+  --skyline-far: #a78ca6;
+  --skyline: #6d6a92;
+  --lights: #f6d98e;
+}
+.sky-day {
+  --sky: #8ecbf0;
+  --sky-low: #cbe8f5;
+  --cloud: #ffffff;
+  --star: transparent;
+  --skyline-far: #a5c6dd;
+  --skyline: #7aa3c2;
+  --lights: #dcecf6;
+}
+.sky-dusk {
+  --sky: #45437f;
+  --sky-low: #e58a66;
+  --cloud: #c46f7d;
+  --star: transparent;
+  --skyline-far: #6d4a78;
+  --skyline: #352f57;
+  --lights: #f0c96a;
+}
+
+.office-wall {
+  position: relative;
+  height: calc(var(--px) * 34);
+}
+
+.office-windows {
+  display: block;
+  width: calc(100% - var(--px) * 72);
+  height: 100%;
+  /* Counted from the lift, so that the window next to it is a whole one. */
+  transform: scaleX(-1);
+}
+
+/* The middle of the lift is 28 art pixels from the right; officeMotion.ts agrees. */
+.lift-shaft {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: calc(var(--px) * 72);
+  height: 100%;
+  background: var(--wall);
+  border-bottom: calc(var(--px) * 2) solid var(--wall-trim);
+}
+
+.lift {
+  position: absolute;
+  right: calc(var(--px) * 14);
+  bottom: calc(var(--px) * -2);
+}
+
+.clock {
+  position: absolute;
+  left: calc(var(--px) * 9);
+  top: calc(var(--px) * 8);
+}
+
+.office-floor {
+  position: relative;
+  /* Boards of equal length, laid half a length apart. */
+  --joint: conic-gradient(at var(--px) calc(var(--px) * 7), transparent 75%, var(--floor-line) 0);
+  background:
+    var(--joint) 0 0 / calc(var(--px) * 48) calc(var(--px) * 14),
+    var(--joint) calc(var(--px) * 24) calc(var(--px) * 7) / calc(var(--px) * 48) calc(var(--px) * 14),
+    repeating-linear-gradient(
+      var(--floor) 0 calc(var(--px) * 6),
+      var(--floor-line) calc(var(--px) * 6) calc(var(--px) * 7)
+    );
+}
+
+.office-plan {
+  position: relative;
+  /* For the chairs at desks that nobody has. */
+  --chair: #8792a6;
+}
+
+/* The owner's corner. */
+.rug {
+  position: absolute;
+  left: calc(50% - var(--px) * 26);
+  top: calc(var(--px) * 8);
+  width: calc(var(--px) * 52);
+  height: calc(var(--px) * 40);
+  background: var(--rug-b);
+  border: calc(var(--px) * 2) solid var(--rug-a);
+}
+
+.owner {
+  --hair: #4a3024;
+  --skin: #e2ad84;
+  --shirt: var(--px-shirt);
+}
+
+.lounge {
+  position: absolute;
+  inset-inline: 0;
+  background: repeating-conic-gradient(var(--tile-alt) 0 25%, var(--tile) 0 50%) 0 0 /
+    calc(var(--px) * 16) calc(var(--px) * 16);
+  border-top: calc(var(--px) * 1) solid var(--floor-line);
+}
+
+.cell {
+  position: absolute;
+  height: var(--cell-height);
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* People sit in front of their desks, and whoever walks passes in front of them. */
+.occupant {
+  z-index: 2;
+  pointer-events: auto;
+}
+
+.is-walking {
+  z-index: 4;
+}
+
+/* Everything in a cell is placed from the left edge of a desk centred in it. */
+.furniture,
+.person,
+.bubble {
+  position: absolute;
+  left: calc(50% - var(--px) * 24);
+  overflow: visible;
+}
+
+.furniture {
+  top: calc(var(--px) * 3);
+}
+
+.bot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--ink);
+  font-weight: 400;
+}
+
+button.bot:focus-visible {
+  outline-offset: -3px;
+}
+
+.person {
+  margin-left: calc(var(--px) * 14);
+  top: calc(var(--px) * 14);
+}
+
+.person-napping {
+  top: calc(var(--px) * 9);
+}
+
+.bubble {
+  margin-left: calc(var(--px) * 33);
+  top: calc(var(--px) * 9);
+}
+
+.bubble-snooze {
+  top: calc(var(--px) * 5);
+}
+
+/* A bubble at a desk hangs beside the screen, not over it. */
+.is-typing .bubble,
+.is-slumped .bubble {
+  margin-left: calc(var(--px) * 35);
+  top: calc(var(--px) * 1);
+}
+
+/* Screens glow in the colour of the work, as code, a terminal, a page and so on. */
+.screen {
+  --screen: #1c2c55;
+  --glow: #8ea3ff;
+  --glow-soft: #5a72c9;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--glow) 55%, transparent));
+}
+.screen-edit {
+  --screen: #14305e;
+  --glow: #7cc0ff;
+  --glow-soft: #4478b8;
+}
+.screen-run {
+  --screen: #10271c;
+  --glow: #6be39a;
+  --glow-soft: #3c8f60;
+}
+.screen-read {
+  --screen: #35506b;
+  --glow: #f1eee3;
+  --glow-soft: #a9b8c4;
+}
+.screen-web {
+  --screen: #33245c;
+  --glow: #c79bff;
+  --glow-soft: #7f5fbf;
+}
+.screen-delegate {
+  --screen: #4a1f3b;
+  --glow: #ff9fc6;
+  --glow-soft: #b8608a;
+}
+
+.step-right {
+  display: none;
+}
+
+.cat {
+  position: absolute;
+  z-index: 3;
+  margin-left: calc(var(--px) * 12);
+  padding: 0;
+  border: none;
+  background: none;
+  line-height: 0;
+}
+
+.looks-left .cat-body {
+  transform: scaleX(-1);
+}
+
+.heart {
+  position: absolute;
+  left: calc(var(--px) * 5);
+  top: calc(var(--px) * -8);
+}
+
+.plate {
+  position: absolute;
+  bottom: calc(var(--px) * 1);
+  inset-inline: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100% - 0.75rem);
+  display: grid;
+  padding: 0.1rem 0.45rem;
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.plate > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plate > span {
+  color: var(--muted);
+}
+
+/* The agent is up and about: its desk keeps the name, without the emphasis. */
+.plate-empty {
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+
+.plate-empty strong {
+  font-weight: 400;
+}
+
+button.bot:hover .plate {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+button.bot:hover .plate > span {
+  color: inherit;
+}
+
 /* Dialogs */
 
 dialog {
@@ -829,9 +1191,27 @@ dialog.drawer {
   gap: 1rem;
 }
 
-.drawer section {
+/* Names and branches have no spaces to break at. */
+.modal-head h2 {
+  overflow-wrap: anywhere;
+}
+
+.drawer section,
+.member section {
   display: grid;
   gap: 0.5rem;
+}
+
+/* These links open a line instead of following text. */
+.member p > .link:first-child,
+.member li > .link:first-child {
+  margin-inline-start: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.member .link + .fine {
+  white-space: nowrap;
 }
 
 .status {
@@ -930,6 +1310,86 @@ dialog.drawer {
   }
   dialog.drawer[open] {
     animation: slide-in 0.18s ease-out;
+  }
+  .step-left,
+  .step-right {
+    animation: step 0.36s steps(1) infinite;
+  }
+  .step-right {
+    display: inline;
+    animation-delay: -0.18s;
+  }
+  .is-opening .door {
+    animation: 1.8s ease-in-out;
+  }
+  .is-opening .door-left {
+    animation-name: door-left;
+  }
+  .is-opening .door-right {
+    animation-name: door-right;
+  }
+  .person-napping {
+    animation: breathe 3s steps(1) infinite;
+  }
+  .bubble-snooze {
+    animation: bob 2.4s steps(1) infinite;
+  }
+  .heart {
+    animation: rise 1.8s ease-out forwards;
+  }
+  .hand {
+    animation: tap 0.4s steps(1) infinite;
+  }
+  .hand-right {
+    animation-delay: -0.2s;
+  }
+  .bubble-question {
+    animation: bob 1.6s steps(1) infinite;
+  }
+}
+
+@keyframes tap {
+  50% {
+    translate: 0 1px;
+  }
+}
+
+@keyframes step {
+  50% {
+    visibility: hidden;
+  }
+}
+
+@keyframes door-left {
+  30%,
+  65% {
+    translate: -9px 0;
+  }
+}
+
+@keyframes door-right {
+  30%,
+  65% {
+    translate: 9px 0;
+  }
+}
+
+@keyframes breathe {
+  50% {
+    translate: 0 1px;
+  }
+}
+
+@keyframes rise {
+  to {
+    translate: 0 -14px;
+    opacity: 0;
+  }
+}
+
+@keyframes bob {
+  50% {
+    translate: 0 calc(var(--px) * -1);
   }
 }
 

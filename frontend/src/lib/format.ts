@@ -20,6 +20,18 @@ export const timeAgo = (iso: string, now: Date = new Date()): string => {
 };
 
 /**
+ * Flatten a text to one line and cut it short, for places without room for more.
+ *
+ * @param text - Text that may run over several lines.
+ * @param max - Longest result, including the ellipsis.
+ * @returns The start of the text on a single line.
+ */
+export const previewLine = (text: string, max = 120): string => {
+  const flat = text.trim().replace(/\s+/g, " ");
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+};
+
+/**
  * Share of a task's lease that is still left, for the draining lease bar.
  *
  * @param expiresAt - When the claim lapses, or null if the task is not claimed.

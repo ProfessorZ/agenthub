@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { ApiError, createApi } from "./api";
 import type { Project } from "./api";
@@ -7,8 +8,10 @@ import { Board } from "./components/Board";
 import { AgentTokensDialog } from "./components/AgentTokens";
 import { NewProjectDialog, NewTaskDialog } from "./components/Forms";
 import { NeedsYou } from "./components/NeedsYou";
+import { Office } from "./components/Office";
 import { Messages, Notes, Rail } from "./components/Panels";
 import { TaskDrawer } from "./components/TaskDrawer";
+import { TeamMemberDialog } from "./components/TeamMember";
 import { ApiProvider, ErrorText, REFRESH_MS, useAction, useApi, useQuestionAlerts } from "./hooks";
 import type { AlertControls } from "./hooks";
 
@@ -16,9 +19,10 @@ const TOKEN_KEY = "agenthub.token";
 const TOKEN_FRAGMENT = "#token=";
 const PROJECT_FRAGMENT = "#/p/";
 
-type Tab = "board" | "messages" | "notes";
+type Tab = "board" | "office" | "messages" | "notes";
 const TABS: { id: Tab; label: string }[] = [
   { id: "board", label: "Tasks" },
+  { id: "office", label: "Office" },
   { id: "messages", label: "Messages" },
   { id: "notes", label: "Notes" },
 ];
@@ -201,6 +205,8 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
   const [projectId, setProjectId] = useState<string | null>(projectFromHash);
   const [tab, setTab] = useState<Tab>("board");
   const [openTask, setOpenTask] = useState<number | null>(null);
+  const [openMember, setOpenMember] = useState<string | null>(null);
+  const sections = useRef<HTMLElement>(null);
   const [dialog, setDialog] = useState<"task" | "project" | "tokens" | null>(null);
 
   useEffect(() => {
@@ -295,7 +301,7 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
           projects={projectList}
           onOpenTask={setOpenTask}
         />
-        <nav className="tabs" aria-label="Project sections">
+        <nav ref={sections} className="tabs" aria-label="Project sections">
           {TABS.map(({ id, label }) => (
             <button
               key={id}
@@ -326,6 +332,20 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
             onNewTask={newTask}
           />
         )}
+        {/* Waits for all four: without the questions, a parked agent would look idle. */}
+        {tab === "office" && projects.isSuccess && agents.isSuccess && openTasks.isSuccess && questions.isSuccess && (
+          <Office
+            // Another project is another office: nobody walks from the one to the other.
+            key={projectId ?? ""}
+            agents={agents.data}
+            tasks={openTasks.data}
+            questions={questions.data}
+            project={project}
+            onOpenTask={setOpenTask}
+            onOpenMember={setOpenMember}
+            onConnect={() => setDialog("tokens")}
+          />
+        )}
         {tab === "messages" && (
           <Messages
             messages={messages.data ?? []}
@@ -351,6 +371,26 @@ const Shell = ({ onSignOut, onRejected }: ShellProps) => {
           availableTasks={openList}
           onClose={() => setOpenTask(null)}
           onOpenTask={setOpenTask}
+        />
+      )}
+      {openMember !== null && (
+        <TeamMemberDialog
+          memberId={openMember}
+          agents={agents.data ?? []}
+          tasks={openList}
+          questions={allQuestions}
+          onClose={() => setOpenMember(null)}
+          onRemoved={() => {
+            // The dialog hands focus back to the desk, which is about to go too.
+            // Closed first, because nothing behind an open dialog can take focus.
+            flushSync(() => setOpenMember(null));
+            sections.current?.querySelector<HTMLElement>("[aria-current]")?.focus();
+          }}
+          onOpenTask={(taskId) => {
+            // One at a time: closing the task then leads back to the member's desk.
+            setOpenMember(null);
+            setOpenTask(taskId);
+          }}
         />
       )}
       {dialog === "task" && (

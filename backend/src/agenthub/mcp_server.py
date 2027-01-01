@@ -18,6 +18,7 @@ from agenthub.errors import BoardError, ConflictError, InvalidError
 from agenthub.models import (
     AgentKind,
     Event,
+    Memory,
     Message,
     Note,
     NoteKind,
@@ -28,7 +29,7 @@ from agenthub.models import (
     Task,
     TaskStatus,
 )
-from agenthub.store import agent_tokens, agents, comms, events, notes, projects, tasks
+from agenthub.store import agent_tokens, agents, comms, events, notes, projects, tasks, team
 from agenthub.webhooks import Notifier
 
 INSTRUCTIONS = """\
@@ -83,17 +84,21 @@ class ClaimResult(BaseModel):
     message: str
 
 
-def build_server(settings: Settings, *, notifier: Notifier | None = None) -> MCPServer:
+def build_server(
+    settings: Settings, *, notifier: Notifier | None = None, greeting: str = ""
+) -> MCPServer:
     """Create the MCP server exposing the board as tools, resources and prompts.
 
     Args:
         settings: Runtime settings; supplies the database path and lease length.
         notifier: Optional webhook notifier for outgoing event alerts.
+        greeting: What this one client should know before the general instructions.
 
     Returns:
         A configured MCP server, not yet bound to a transport.
     """
-    server = MCPServer(name="agenthub", instructions=INSTRUCTIONS)
+    instructions = f"{greeting}\n\n{INSTRUCTIONS}" if greeting else INSTRUCTIONS
+    server = MCPServer(name="agenthub", instructions=instructions)
 
     @contextmanager
     def read_board() -> Iterator[sqlite3.Connection]:
@@ -130,7 +135,7 @@ def build_server(settings: Settings, *, notifier: Notifier | None = None) -> MCP
                     )
                 resolved = caller.agent
             else:
-                if caller.agent is not None and agent != caller.agent:
+                if caller.role is Role.AGENT and agent != caller.agent:
                     raise InvalidError(
                         f"Your token belongs to '{caller.agent}'. "
                         f"Call this tool with agent='{caller.agent}' (or omit `agent`)."
@@ -180,6 +185,31 @@ def build_server(settings: Settings, *, notifier: Notifier | None = None) -> MCP
                 conn, who, now, kind=kind, description=description, project_id=project_id
             )
             return views.check_in(conn, me, now)
+
+    @server.tool()
+    def remember(
+        text: Annotated[
+            str, Field(description="One fact or lesson, in one or two sentences. No secrets.")
+        ],
+        agent: AgentName = None,
+    ) -> Memory:
+        """Keep a note for the next time you, or whoever takes your role, start work.
+
+        For what helps every time, such as how to run the tests or a trap you fell into.
+        Use `add_note` for what the whole project should know.
+        """
+        with actor_board(agent) as (conn, who):
+            return team.remember(conn, who, text, now=db.utc_now())
+
+    @server.tool()
+    def forget(
+        memory_id: Annotated[int, Field(description="Id of the note, from `check_in`.")],
+        agent: AgentName = None,
+    ) -> str:
+        """Delete a note you made with `remember` that is wrong or no longer matters."""
+        with actor_board(agent) as (conn, who):
+            team.forget(conn, memory_id, agent=who)
+            return f"Forgot note {memory_id}."
 
     @server.tool(annotations=_READ_ONLY)
     def list_projects() -> list[Project]:

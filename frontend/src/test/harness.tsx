@@ -3,7 +3,7 @@ import { render } from "@testing-library/react";
 import type { RenderResult } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { Api, Project, Question, Task, TaskDetail } from "../api";
+import type { Agent, AgentSession, Api, Helper, Memory, Project, Question, Task, TaskDetail } from "../api";
 import { ApiProvider } from "../hooks";
 
 /** The moment tests pin the clock to, so relative times are predictable. */
@@ -78,6 +78,61 @@ export const aQuestion = (overrides: Partial<Question> = {}): Question => ({
   ...overrides,
 });
 
+export const anAgent = (overrides: Partial<Agent> = {}): Agent => ({
+  id: "alice",
+  kind: "claude",
+  description: "",
+  current_project_id: "demo",
+  first_seen_at: "2026-01-01T09:00:00Z",
+  last_seen_at: "2026-01-01T11:59:00Z",
+  online: true,
+  current_task_ids: [],
+  session: null,
+  ...overrides,
+});
+
+/** A team member whose role nobody fills at the moment. */
+export const aMember = (overrides: Partial<Agent> = {}): Agent =>
+  anAgent({
+    id: "shop/qa-tester",
+    description: "Tries finished work the way a user would.",
+    current_project_id: null,
+    last_seen_at: "2026-01-01T09:00:00Z",
+    online: false,
+    team: "shop",
+    last_result: null,
+    ...overrides,
+  });
+
+export const aMemory = (overrides: Partial<Memory> = {}): Memory => ({
+  id: 1,
+  agent: "shop/qa-tester",
+  text: "The checkout tests need a seeded database.",
+  created_at: "2026-01-01T10:00:00Z",
+  ...overrides,
+});
+
+/** A session reported by an agent's hooks, busy a moment ago unless told otherwise. */
+export const aSession = (overrides: Partial<AgentSession> = {}): AgentSession => ({
+  state: "working",
+  folder: "shop",
+  started_at: "2026-01-01T11:00:00Z",
+  last_event_at: "2026-01-01T11:59:30Z",
+  activity: null,
+  helpers: [],
+  ...overrides,
+});
+
+export const aHelper = (overrides: Partial<Helper> = {}): Helper => ({
+  id: "claude:h1",
+  role: "general-purpose",
+  state: "working",
+  started_at: "2026-01-01T11:30:00Z",
+  last_event_at: "2026-01-01T11:59:30Z",
+  activity: null,
+  ...overrides,
+});
+
 export const aProject = (overrides: Partial<Project> = {}): Project => ({
   id: "demo",
   name: "Demo",
@@ -87,6 +142,7 @@ export const aProject = (overrides: Partial<Project> = {}): Project => ({
   created_at: "2026-01-01T09:00:00Z",
   task_counts: { queued: 0, in_progress: 0, blocked: 0, done: 0, cancelled: 0 },
   open_questions: 0,
+  folders: [overrides.id ?? "demo"],
   ...overrides,
 });
 

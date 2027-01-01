@@ -15,6 +15,7 @@ from agenthub.models import (
     AgentKind,
     AgentToken,
     Event,
+    Memory,
     Message,
     Note,
     NoteKind,
@@ -27,7 +28,7 @@ from agenthub.models import (
     Task,
     TaskStatus,
 )
-from agenthub.store import agent_tokens, agents, comms, events, notes, projects, tasks
+from agenthub.store import agent_tokens, agents, comms, events, notes, projects, tasks, team
 from agenthub.webhooks import Notifier
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -104,6 +105,12 @@ class ProjectPatch(BaseModel):
     description: str | None = None
     repo_url: str | None = None
     status: ProjectStatus | None = None
+
+
+class TeamMemberPatch(BaseModel):
+    """What the owner can change about a team member."""
+
+    description: str
 
 
 class TaskIn(BaseModel):
@@ -211,9 +218,9 @@ def _touch_owner(conn: sqlite3.Connection, actor: str, settings: Settings, now: 
 
 
 @router.get("/health")
-def health() -> dict[str, str]:
+def health(settings: Config) -> dict[str, str]:
     """Liveness probe; the only endpoint that needs no token."""
-    return {"status": "ok"}
+    return {"status": "ok", "board": db.board_id(settings.db_path) or ""}
 
 
 @router.get("/me")
@@ -451,6 +458,33 @@ def delete_note(note_id: int, conn: Conn, actor: Actor, now: Now) -> Response:
 def list_agents(conn: Conn, now: Now) -> list[Agent]:
     """List known agents with their presence and current tasks."""
     return agents.list_agents(conn, now=now)
+
+
+@router.patch("/agents/{agent_id:path}")
+def update_team_member(agent_id: str, body: TeamMemberPatch, conn: Conn, now: Now) -> Agent:
+    """Change what a member of a project's permanent team is for."""
+    team.set_purpose(conn, agent_id, body.description)
+    return next(agent for agent in agents.list_agents(conn, now=now) if agent.id == agent_id)
+
+
+@router.delete("/agents/{agent_id:path}", status_code=204)
+def remove_team_member(agent_id: str, conn: Conn, now: Now) -> Response:
+    """Take a member off its team and delete its notes; tasks and handoffs stay."""
+    team.remove(conn, agent_id, now=now)
+    return Response(status_code=204)
+
+
+@router.get("/agents/{agent_id:path}/memories")
+def list_memories(agent_id: str, conn: Conn) -> list[Memory]:
+    """List the notes an agent left for itself, newest first."""
+    return team.memories(conn, agent_id)
+
+
+@router.delete("/memories/{memory_id}", status_code=204)
+def delete_memory(memory_id: int, conn: Conn) -> Response:
+    """Delete any agent's note."""
+    team.forget(conn, memory_id)
+    return Response(status_code=204)
 
 
 @router.get("/agent-tokens")

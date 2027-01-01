@@ -10,6 +10,7 @@ __pycache__/
 node_modules/
 dist/
 backend/src/agenthub/_ui/
+backend/src/agenthub/_skills/
 backend/dist/
 
 # Runtime data: the board database and the access token never belong in git

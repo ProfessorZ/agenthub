@@ -15,7 +15,7 @@ from agenthub.config import Settings, _default_ui_dir
 from agenthub.connect import CLIENT_IDS, render_snippet
 from agenthub.demo import seed_demo
 from agenthub.models import AgentKind, QuestionStatus, TaskStatus
-from agenthub.store import agent_tokens, comms, projects, tasks
+from agenthub.store import agent_tokens, agents, comms, projects, tasks
 from agenthub.webhooks import Notifier, sign_payload, validate_webhook_url
 
 OWNER_TOKEN = "owner-secret"
@@ -366,6 +366,17 @@ class TestDemoAndConnect:
         open_questions = comms.list_questions(conn, status=QuestionStatus.OPEN)
         assert len(open_questions) == 2
 
+    def test_seed_demo_registers_the_owner_as_a_person(
+        self, conn: sqlite3.Connection, now: datetime
+    ):
+        # Act
+        with db.transaction(conn):
+            seed_demo(conn, owner="sam", now=now, lease=timedelta(minutes=30))
+
+        # Assert: the board lists every other kind as a coding agent.
+        kinds = {agent.id: agent.kind for agent in agents.list_agents(conn, now=now)}
+        assert kinds["sam"] is AgentKind.HUMAN
+
     def test_connect_renders_every_client_and_issues_token(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ):
@@ -389,6 +400,32 @@ class TestDemoAndConnect:
         issued_secret = bearer.removeprefix("Bearer ")
         with db.connect(tmp_path / "board.db") as conn:
             assert agent_tokens.resolve(conn, issued_secret) == "cursor@laptop"
+
+    def test_connect_t3code_prints_the_values_for_its_add_server_form(self):
+        # Act
+        snippet = render_snippet(
+            "t3code", url="http://127.0.0.1:8787", agent="t3code@laptop", token="tok-xyz"
+        )
+
+        # Assert: every form field is there, plus where to find the form
+        assert "Settings → Tools → Add server" in snippet
+        assert "choose URL" in snippet
+        fields = dict(
+            line.split(":", 1) for line in snippet.splitlines() if not line.startswith("#")
+        )
+        assert {name: value.strip() for name, value in fields.items()} == {
+            "Name": "agenthub",
+            "URL": "http://127.0.0.1:8787/mcp",
+            "Header": "Authorization",
+            "Value": "Bearer tok-xyz",
+        }
+
+    def test_connect_t3code_warns_that_its_agents_share_one_name(self):
+        # Act
+        snippet = render_snippet("t3code", url="http://127.0.0.1:8787", agent="t3code@laptop")
+
+        # Assert
+        assert "share the board name 't3code@laptop'" in snippet
 
     def test_connect_refuses_reserved_owner_name(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

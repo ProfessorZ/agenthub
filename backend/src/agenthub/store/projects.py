@@ -4,6 +4,7 @@ import re
 import sqlite3
 from datetime import datetime
 
+from agenthub import hook
 from agenthub.db import from_iso, to_iso
 from agenthub.errors import ConflictError, InvalidError, NotFoundError
 from agenthub.models import Project, ProjectStatus, QuestionStatus, TaskStatus
@@ -20,6 +21,20 @@ def slugify(name: str) -> str:
         Lowercase text with runs of other characters collapsed to hyphens.
     """
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def _folders(project_id: str, repo_url: str | None) -> list[str]:
+    """Name the folders whose sessions and teams belong to a project.
+
+    A project is often called something else than its code, so the name of its
+    repository counts as well as its id.
+    """
+    # The last part of a URL, of a path, or of the short form "host:shop.git".
+    last = re.split(r"[/:\\]", (repo_url or "").strip().rstrip("/\\"))[-1].removesuffix(".git")
+    # Tidied up like the hooks do it, or the two would not compare equal. They
+    # also cut long names short, and an id can be longer than that.
+    names = [hook.plain_name(name).lower() for name in (project_id, last) if name]
+    return list(dict.fromkeys([project_id, *names]))
 
 
 def _project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
@@ -44,6 +59,7 @@ def _project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
         created_at=created_at,
         task_counts=counts,
         open_questions=open_questions,
+        folders=_folders(row["id"], row["repo_url"]),
     )
 
 

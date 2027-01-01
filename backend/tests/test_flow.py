@@ -118,6 +118,69 @@ class TestReservations:
         # Assert
         assert tasks.get_task(conn, task.id).assignee is None
 
+    def _member(self, conn, now, name: str = "shop/qa") -> str:
+        agents.touch(conn, name, now)
+        conn.execute("UPDATE agents SET team = 'shop' WHERE id = ?", (name,))
+        return name
+
+    @pytest.mark.parametrize("ending", ["silence", "release", "question"])
+    def test_a_task_reserved_for_a_role_waits_for_the_next_one_in_it(
+        self, conn, project_id, now, ending
+    ):
+        # Arrange
+        role = self._member(conn, now)
+        task = _task(conn, project_id, now, assignee=role)
+        tasks.claim_task(conn, agent=role, now=now, lease=LEASE, task_id=task.id)
+        later = now + timedelta(days=1)
+
+        # Act: the subagent stops before it is done
+        if ending == "silence":
+            tasks.expire_leases(conn, now=later)
+        elif ending == "release":
+            tasks.release_task(conn, task_id=task.id, actor=role, handoff="Half way.", now=now)
+        else:
+            question = comms.ask_question(
+                conn, project_id=project_id, task_id=task.id, asked_by=role, body="?", now=now
+            )
+            comms.answer_question(
+                conn, question_id=question.id, answered_by="owner", answer="y", now=now
+            )
+
+        # Assert
+        assert tasks.claim_task(conn, agent="a2", now=later, lease=LEASE) is None
+        claimed = tasks.claim_task(conn, agent=role, now=later, lease=LEASE)
+        assert claimed is not None and claimed.id == task.id
+
+    def test_a_role_does_not_keep_a_task_that_nobody_reserved_for_it(self, conn, project_id, now):
+        # Arrange: taken from the queue, and only held for it because of a question
+        role = self._member(conn, now)
+        task = _task(conn, project_id, now)
+        tasks.claim_task(conn, agent=role, now=now, lease=LEASE)
+        question = comms.ask_question(
+            conn, project_id=project_id, task_id=task.id, asked_by=role, body="?", now=now
+        )
+        comms.answer_question(
+            conn, question_id=question.id, answered_by="owner", answer="y", now=now
+        )
+        tasks.claim_task(conn, agent=role, now=now, lease=LEASE)
+
+        # Act
+        tasks.expire_leases(conn, now=now + LEASE + timedelta(seconds=1))
+
+        # Assert
+        assert tasks.get_task(conn, task.id).assignee is None
+
+    def test_the_owner_can_take_a_task_away_from_a_role(self, conn, project_id, now):
+        role = self._member(conn, now)
+        task = _task(conn, project_id, now, assignee=role)
+        tasks.claim_task(conn, agent=role, now=now, lease=LEASE)
+
+        freed = tasks.release_task(
+            conn, task_id=task.id, actor="owner", handoff="For anyone.", now=now, force=True
+        )
+
+        assert freed.assignee is None
+
     def test_requeue_without_answering_frees_the_task_for_anyone(self, conn, project_id, now):
         # Arrange
         task, _ = _parked(conn, project_id, now)

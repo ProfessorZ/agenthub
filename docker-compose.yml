@@ -4,7 +4,9 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
-      - agenthub-data:/data
+      # Set AGENTHUB_DATA to a folder on this machine, such as ./data, to use that
+      # instead of a volume. `agenthub setup` needs it.
+      - ${AGENTHUB_DATA:-agenthub-data}:/data
     environment:
       AGENTHUB_OWNER: owner
       # Set your public hostname when exposing over a tunnel or reverse proxy:

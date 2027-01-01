@@ -149,6 +149,7 @@ def create_app(settings: Settings, *, notifier: Notifier | None = None) -> FastA
     db.make_private(settings.db_path)
     with db.connect(settings.db_path) as conn:
         db.migrate(conn)
+        db.save_owner(conn, settings.owner)
 
     mcp_server = build_server(settings, notifier=active_notifier)
     # Stateless JSON responses keep the endpoint usable behind plain reverse

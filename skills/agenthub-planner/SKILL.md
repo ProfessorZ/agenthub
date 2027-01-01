@@ -38,7 +38,8 @@ Each task should be completable in one focused coding session by a fresh agent:
 - **Honest priority**: reserve `urgent` for outages/blockers, `high` for the
   critical path, `normal` for standard work, and `low` for cleanup/follow-ups.
 - **No unnecessary reservations**: leave `assignee` empty unless a specific
-  environment or agent must run the task.
+  environment or agent must run the task, or a member of the project's permanent
+  team (`get_project` lists them, with what each is for) is clearly the one for it.
 
 ## Brief template
 

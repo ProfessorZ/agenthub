@@ -14,17 +14,78 @@ export interface Project {
   created_at: string;
   task_counts: Record<TaskStatus, number>;
   open_questions: number;
+  /** Lowercase folder names whose sessions and teams belong here: its id and its repository. */
+  folders: string[];
 }
 
 export interface Agent {
   id: string;
-  kind: "claude" | "codex" | "chatgpt" | "cursor" | "copilot" | "gemini" | "human" | "other";
+  kind:
+    | "claude"
+    | "codex"
+    | "chatgpt"
+    | "cursor"
+    | "copilot"
+    | "gemini"
+    | "opencode"
+    | "antigravity"
+    | "grok"
+    | "human"
+    | "other";
   description: string;
   current_project_id: string | null;
   first_seen_at: string;
   last_seen_at: string;
   online: boolean;
   current_task_ids: number[];
+  /** Set while a session is open in an agent connected with `agenthub setup`. */
+  session: AgentSession | null;
+  /** Folder whose team it belongs to; null or absent for an agent that just visits. */
+  team?: string | null;
+  /** The last task it completed; absent on servers that don't report it. */
+  last_result?: LastResult | null;
+}
+
+/** The last task an agent completed. */
+export interface LastResult {
+  task_id: number;
+  title: string;
+  finished_at: string;
+}
+
+/** Something a team member wrote down for whoever fills its role next. */
+export interface Memory {
+  id: number;
+  agent: string;
+  text: string;
+  created_at: string;
+}
+
+/** What the tool that an agent used last is for. */
+export type Activity = "edit" | "run" | "read" | "web" | "delegate";
+
+/** `needs_you`: it shows a prompt in its own window, not a question on the board. */
+export type SessionState = "working" | "idle" | "needs_you";
+
+/** A subagent without a place in the team, there for one assignment. */
+export interface Helper {
+  id: string;
+  /** Its type, such as "general-purpose". Several can have the same. */
+  role: string;
+  state: SessionState;
+  started_at: string;
+  last_event_at: string;
+  activity: Activity | null;
+}
+
+/** An agent's open session, as its hooks report it. */
+export interface AgentSession {
+  state: SessionState;
+  folder: string;
+  started_at: string;
+  last_event_at: string;
+  activity: Activity | null;
+  helpers: Helper[];
 }
 
 /** An agent that holds a personal token. The token itself is never listed. */
@@ -171,6 +232,9 @@ const FINISHED_STATUSES: readonly TaskStatus[] = ["done", "cancelled"];
 /** How many finished tasks the board loads; older ones stay in the database. */
 export const FINISHED_LIMIT = 50;
 
+// A member's name holds a slash, which would otherwise split it over two segments.
+const agentPath = (id: string): string => `/api/agents/${encodeURIComponent(id)}`;
+
 const errorMessage = async (response: Response): Promise<string> => {
   try {
     const body: unknown = await response.json();
@@ -264,6 +328,10 @@ export const createApi = (token: string) => {
     deleteNote: (id: number) => request<void>(`/api/notes/${id}`, "DELETE"),
 
     agents: () => request<Agent[]>("/api/agents"),
+    updateAgent: (id: string, edit: { description: string }) => request<Agent>(agentPath(id), "PATCH", edit),
+    removeAgent: (id: string) => request<void>(agentPath(id), "DELETE"),
+    memories: (agentId: string) => request<Memory[]>(`${agentPath(agentId)}/memories`),
+    deleteMemory: (id: number) => request<void>(`/api/memories/${id}`, "DELETE"),
     agentTokens: () => request<AgentToken[]>("/api/agent-tokens"),
     issueAgentToken: (agent: string) => request<IssuedToken>("/api/agent-tokens", "POST", { agent }),
     revokeAgentToken: (agent: string) =>

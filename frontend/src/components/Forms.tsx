@@ -179,8 +179,12 @@ export const NewProjectDialog = ({ onClose, onCreated }: NewProjectProps) => {
             value={repoUrl}
             onChange={(event) => setRepoUrl(event.target.value)}
             placeholder="URL or local path (optional)"
+            aria-describedby="repository-use"
           />
         </label>
+        <p id="repository-use" className="fine">
+          Agents in a folder named after the project or its repository show up in this project’s office.
+        </p>
         <div className="row">
           <button type="submit" disabled={create.pending}>
             Add project

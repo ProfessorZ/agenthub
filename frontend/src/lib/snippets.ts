@@ -6,6 +6,7 @@ export type ClientId =
   | "copilot"
   | "codex"
   | "gemini"
+  | "t3code"
   | "stdio"
   | "chatgpt";
 
@@ -113,6 +114,19 @@ export const buildClientSnippets = (
         null,
         2,
       ),
+    },
+    {
+      id: "t3code",
+      label: "T3 Code",
+      target: `Not needed for Claude Code, Codex, Antigravity, Grok Build and OpenCode: run agenthub setup for those. Settings → Tools → Add server, choose URL, then Add header. All agents in T3 Code will share the name ${agent}.`,
+      // Form values rather than JSON: T3 Code falls back to default settings
+      // when its settings.json has a typo, so hand-editing it is risky.
+      code: [
+        "Name:   agenthub",
+        `URL:    ${url}`,
+        "Header: Authorization",
+        `Value:  Bearer ${token}`,
+      ].join("\n"),
     },
     {
       id: "stdio",

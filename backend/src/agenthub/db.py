@@ -7,6 +7,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 SCHEMA = """
+-- One row: a random id, so that `agenthub setup` can tell boards apart. The
+-- path will not do, because a container sees the same folder under another one.
+CREATE TABLE IF NOT EXISTS board (id TEXT NOT NULL);
+INSERT INTO board SELECT lower(hex(randomblob(6))) WHERE NOT EXISTS (SELECT 1 FROM board);
+
+-- What the server was last started with, for programs that use the database next
+-- to it, such as the board's tools in an agent's plugin.
+CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -22,14 +34,47 @@ CREATE TABLE IF NOT EXISTS agents (
     description TEXT NOT NULL DEFAULT '',
     current_project_id TEXT,
     first_seen_at TEXT NOT NULL,
-    last_seen_at TEXT NOT NULL
+    last_seen_at TEXT NOT NULL,
+    -- Folder of the project whose permanent team this agent belongs to.
+    team TEXT
 );
+
+-- What an agent wants to know the next time it starts.
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memories_agent ON memories(agent, id);
 
 CREATE TABLE IF NOT EXISTS agent_tokens (
     agent TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL
 );
+
+-- Written by the hooks in agents' plugins (agenthub.hook). The id is the kind
+-- of agent plus the agent's own session id.
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    state TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    last_event_at TEXT NOT NULL,
+    ended_at TEXT,
+    pid INTEGER,
+    pid_started TEXT,
+    -- For a subagent: the session that started it.
+    parent TEXT,
+    -- For a subagent without a place in the team: its type. It has no name.
+    role TEXT,
+    -- The sort of tool used last, see agenthub.hook.
+    activity TEXT
+);
+CREATE INDEX IF NOT EXISTS sessions_agent ON sessions(agent);
 
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,6 +85,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     priority INTEGER NOT NULL DEFAULT 1,
     created_by TEXT NOT NULL,
     assignee TEXT,
+    -- 1 if somebody chose the assignee. 0 if the task is only held for whoever
+    -- asked a question about it.
+    assignee_chosen INTEGER NOT NULL DEFAULT 0,
     reserved_until TEXT,
     claimed_by TEXT,
     lease_expires_at TEXT,
@@ -120,7 +168,14 @@ CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
 
 
 # (table, column, declaration) for columns added after the first release.
-_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (("tasks", "reserved_until", "TEXT"),)
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("tasks", "reserved_until", "TEXT"),
+    ("tasks", "assignee_chosen", "INTEGER NOT NULL DEFAULT 0"),
+    ("agents", "team", "TEXT"),
+    ("sessions", "parent", "TEXT"),
+    ("sessions", "role", "TEXT"),
+    ("sessions", "activity", "TEXT"),
+)
 
 
 @contextmanager
@@ -180,6 +235,49 @@ def migrate(conn: sqlite3.Connection) -> None:
         present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
         if column not in present:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
+def _read_value(path: Path, query: str) -> str | None:
+    """Read one value from a database that may not exist, or may be older."""
+    try:
+        # mode=ro: asking must not create an empty board.
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            row = conn.execute(query).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return None if row is None else str(row[0])
+
+
+def board_id(path: Path) -> str | None:
+    """Read which board a database file holds.
+
+    Args:
+        path: Location of the database file.
+
+    Returns:
+        The board's id, or None if there is no board that has one.
+    """
+    return _read_value(path, "SELECT id FROM board")
+
+
+def board_owner(path: Path) -> str | None:
+    """Read who owns the board in a database file, according to its server.
+
+    Args:
+        path: Location of the database file.
+
+    Returns:
+        The owner's name, or None if no server has noted it yet.
+    """
+    return _read_value(path, "SELECT value FROM settings WHERE name = 'owner'")
+
+
+def save_owner(conn: sqlite3.Connection, owner: str) -> None:
+    """Note who owns the board. Only for the server, which decides that."""
+    conn.execute("INSERT OR REPLACE INTO settings (name, value) VALUES ('owner', ?)", (owner,))
 
 
 @contextmanager
